@@ -194,6 +194,11 @@ function monitor() {
     }
     st.bars = bars.slice(-40);
     props.setProperty('zs', JSON.stringify(st));
+    try {
+      const qq = d.indicators.quote[0], cl = qq.close || [];
+      let lastC = null; for (let k = cl.length - 1; k >= 0; k--) if (cl[k] != null) { lastC = cl[k]; break; }
+      xbTick_(props, fresh.map(b => ({ t: fixYahoo_(b.t), c: b.c })), bars.map(b => ({ t: fixYahoo_(b.t), c: b.c })), lastC);   // 週五夜盤 Yahoo 時間要先拉回
+    } catch (err) { console.warn('小賓5/60 失敗：' + err); }
     ceUpdate_(d, props);
     fiveQ.forEach(b => { try { fivePush_(props, b); } catch (err) { console.warn('五線收盤累加失敗：' + err); } });
     try { h30Update_(d, props); } catch (err) { console.warn('30 分K 更新失敗：' + err); }
@@ -275,6 +280,62 @@ function fiveSeed_(props) {
   props.setProperty('f5', JSON.stringify(f5));
   return f5;
 }
+// ================= 小賓5/60：5 分K 的 5MA 與 60MA 交叉 =================
+// 盤中「即穿」：用現價當作還沒收完那根的收盤，5MA 一穿過 60MA 就通知；來回穿每次都通知。
+// 收K確認：5 分K 收盤後 5MA 真的在另一側才算交叉，再發一則確認（收回去就發「假穿」）。
+const XB_KEEP = 80, XB_NAME = '小賓5/60';
+function xbSeed_() {
+  const res = UrlFetchApp.fetch(APP_URL + 'data/bundle.json?t=' + Date.now(), { muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return null;
+  const b5 = ceSeedBars_(JSON.parse(res.getContentText()).tmf5 || [], 1, 300000);
+  if (b5.length < 61) return null;
+  const tail = b5.slice(-XB_KEEP);
+  return { c: tail.map(x => x.c), t: tail[tail.length - 1].t, side: 0, live: 0, flips: 0, contract: frontAt_(Date.now()) };
+}
+function xbMa_(c, n, extra) {
+  const a = extra == null ? c.slice(-n) : c.slice(-(n - 1)).concat([extra]);
+  return a.length < n ? null : a.reduce((x, y) => x + y, 0) / n;
+}
+/** monitor 每分鐘呼叫：closed＝剛收完的 5 分K（舊到新），px＝現價 */
+function xbTick_(props, closed, allBars, px) {
+  let xb = JSON.parse(props.getProperty('xb') || 'null');
+  if (!xb || !xb.c || Date.now() - xb.t > 4 * 24 * H || xb.contract !== frontAt_(Date.now())) xb = xbSeed_();
+  if (!xb) return;
+  // 補上種子之後、monitor 已收過的 5 分K（zs 存的最近 40 根）
+  allBars.concat(closed).filter(b => b.t > xb.t).sort((a, b) => a.t - b.t).forEach(b => {
+    if (b.t <= xb.t) return;
+    const live = fixYahoo_(b.t) + 300000 > Date.now() - 15 * 60000;
+    xb.c.push(b.c); xb.t = b.t; if (xb.c.length > XB_KEEP) xb.c = xb.c.slice(-XB_KEEP);
+    const m5 = xbMa_(xb.c, 5), m60 = xbMa_(xb.c, 60); if (m5 == null || m60 == null) return;
+    const side = m5 > m60 ? 1 : m5 < m60 ? -1 : xb.side;
+    const tm = Utilities.formatDate(new Date(b.t + 300000), 'Asia/Taipei', 'HH:mm');
+    if (xb.side && side !== xb.side) {
+      if (live) {
+        sigLog_('小賓5/60', side, b.c, {});
+        notify_((side > 0 ? '✅🔴 ' : '✅🟢 ') + XB_NAME + '｜收K確認' + (side > 0 ? '上穿（偏多）' : '下穿（偏空）'),
+          tm + ' 5 分K 收盤 ' + fmt_(b.c) + '\n5MA ' + fmt_(Math.round(m5)) + ' ' + (side > 0 ? '＞' : '＜') + ' 60MA ' + fmt_(Math.round(m60)) + '\n交會點約 ' + fmt_(Math.round(m60)) + '\n' + (side > 0 ? '空單出場／可試多' : '多單出場／可試空') + (xb.flips > 1 ? '\n（這根K棒盤中來回穿了 ' + xb.flips + ' 次）' : ''), side > 0 ? 'red_circle' : 'green_circle', 5);
+      }
+    } else if (live && xb.flips > 0 && xb.side) {
+      notify_('↩️ ' + XB_NAME + '｜收K沒確認（假穿）', tm + ' 5 分K 收盤 ' + fmt_(b.c) + '，5MA 又回到 60MA ' + (xb.side > 0 ? '上方，維持偏多' : '下方，維持偏空') + '\n5MA ' + fmt_(Math.round(m5)) + '／60MA ' + fmt_(Math.round(m60)), 'leftwards_arrow_with_hook', 4);
+    }
+    xb.side = side; xb.live = side; xb.flips = 0;
+  });
+  // 盤中即穿：現價當作這根還沒收完的收盤
+  if (px && xb.side) {
+    const m5 = xbMa_(xb.c, 5, px), m60 = xbMa_(xb.c, 60, px);
+    if (m5 != null && m60 != null) {
+      const ls = m5 > m60 ? 1 : m5 < m60 ? -1 : xb.live;
+      if (ls !== xb.live) {
+        xb.flips++;
+        const back = ls === xb.side;   // 穿回原本那一側
+        notify_('⚡' + (ls > 0 ? '🔴 ' : '🟢 ') + XB_NAME + '｜即穿' + (ls > 0 ? '上穿' : '下穿') + (back ? '（又穿回來）' : '') + ' ' + fmt_(px),
+          '5MA ' + fmt_(Math.round(m5)) + ' ' + (ls > 0 ? '＞' : '＜') + ' 60MA ' + fmt_(Math.round(m60)) + '\n交會點約 ' + fmt_(Math.round(m60)) + '\n尚未收K，等這根 5 分K 收盤再確認', ls > 0 ? 'red_circle' : 'green_circle', 4);
+        xb.live = ls;
+      }
+    }
+  }
+  props.setProperty('xb', JSON.stringify(xb));
+}
 /** 每根收完的 5 分K 呼叫一次；剛好收完一根 15 分K 時才算五線 */
 function fivePush_(props, b) {
   let f5 = JSON.parse(props.getProperty('f5') || 'null');
@@ -319,6 +380,7 @@ function testFive() { const p = PropertiesService.getScriptProperties(); const f
 const ENTRY_REPEAT = 3;
 function entryChat_() { return PropertiesService.getScriptProperties().getProperty('tgEntryChat'); }
 function tgSendTo_(chat, html) {
+  if (TG_ONLY_XB && !/小賓5\/60/.test(html) && !/群組設定完成/.test(html)) return;   // 群組暫停期間「⚡ 要下單」群組也不發
   if (!TG_TOKEN || !chat) return;
   UrlFetchApp.fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
@@ -363,7 +425,11 @@ function testEntryAlert() { entryAlert_(PropertiesService.getScriptProperties(),
 function wma_(arr, n) { let a = 0; for (let k = 0; k < n; k++) a += arr[arr.length - 1 - k] * (n - k); return a / (n * (n + 1) / 2); }
 function fmt_(v) { return Math.round(v).toLocaleString('en-US'); }
 
+// 12/03 使用者要求：Telegram 群組暫時只發「小賓5/60」（和每週復盤）；其他訊號照常記錄、跑模擬單，只是不推群組。改回 false 就恢復。
+const TG_ONLY_XB = true;
+function tgAllowed_(title) { return !TG_ONLY_XB || /小賓5\/60|每週復盤/.test(String(title || '')); }
 function notify_(title, message, tag, priority) {
+  if (!tgAllowed_(title)) { console.log('（群組暫停）' + title); return; }
   if (TG_TOKEN) {
     try { telegram_(title, message); } catch (err) { console.warn('Telegram 失敗：' + err); }
   }
