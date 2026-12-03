@@ -39,7 +39,17 @@ function postDrain_() {
   return keys.length;
 }
 
+// 傑哥通道原始數值：TradingView 快訊每根 5 分K 收盤傳「傑哥通道|時間|收盤|plot_0|plot_1|…」，存到「傑哥通道」分頁（不進快訊分頁、不推播），之後拿來回測真正的通道
+function jgChannelPost_(body, at) {
+  const parts = String(body).split('|').map(x => x.trim());
+  const ss = SpreadsheetApp.getActive();
+  let sh = ss.getSheetByName('傑哥通道');
+  if (!sh) { sh = ss.insertSheet('傑哥通道'); sh.appendRow(['收到時間', 'K棒時間', '收盤', 'plot_0', 'plot_1', 'plot_2', 'plot_3', 'plot_4', 'plot_5', 'plot_6', 'plot_7', 'plot_8', 'plot_9']); }
+  const num = x => { const v = Number(String(x).replace(/,/g, '')); return isFinite(v) ? v : (x || ''); };
+  sh.appendRow([new Date(at || Date.now()), parts[1] || ''].concat(parts.slice(2, 13).map(num)));
+}
 function postHandle_(body, at) {
+  if (/^\s*傑哥通道\|/.test(body || '')) { try { jgChannelPost_(body, at); } catch (err) { console.warn('傑哥通道紀錄失敗：' + err); } return; }
   sheet_().appendRow([new Date(at || Date.now()), body]);
   if (plutusKind_(body)) { try { plutusPost_(body, at); } catch (err) { console.warn('Plutus 快訊處理失敗：' + err); } return; }
   try { sniperPost_(body); } catch (err) { console.warn('狙擊快訊處理失敗：' + err); }
