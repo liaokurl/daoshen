@@ -231,8 +231,8 @@ const SLOPE_ER = 0.1;
 function slopeLine_(er) {
   if (er == null) return '';
   return er >= SLOPE_ER
-    ? '📐 有斜率 ✅（效率 ' + er.toFixed(2) + '）｜過去這類 44 筆勝 41%、平均 +100 點'
-    : '📐 偏平 ⚠️ 盤整味重（效率 ' + er.toFixed(2) + '）｜過去這類 52 筆勝 29%、平均 −27 點，可考慮跳過';
+    ? '📐 有斜率 ✅（效率 ' + er.toFixed(2) + '）｜過去這類 44 筆勝 41%、平均 +100 點（10 筆約 6 筆停損是正常的）'
+    : '📐 偏平 ⚠️ 盤整味重（效率 ' + er.toFixed(2) + '）｜過去這類 52 筆勝 29%、平均 −27 點';
 }
 function chaseLine_(er) {
   if (er == null) return '';
@@ -410,15 +410,15 @@ function entryAlert_(props, dir, px, body, er) {
   try { paperOrder_('SOP', dir, px, '⚡ SOP 全部符合'); } catch (err) { console.warn('模擬下單失敗：' + err); }
   // 原本群組也另發一則短的「⚡ 可立刻下單」，跟一般翻向通知分開，一眼就看得到
   try {
-    const star = er != null && er >= SLOPE_ER ? '⭐' : '';
-    notify_('⚡' + star + ' 可立刻下單｜' + (dir > 0 ? '做多 ' : '做空 ') + fmt_(px),
-      'SOP 全部符合：傑哥帶狀翻' + (dir > 0 ? '多' : '空') + '＋順 60 分K 吊燈＋不追價\n' + slopeLine_(er) + '\n🛡 智慧單：移動停利 ' + TRAIL + ' 點（初始停損 ' + fmt_(px - dir * TRAIL) + '）\n' + fiveAlign_(dir, props),
+    const flat = er != null && er < SLOPE_ER, side = (dir > 0 ? '🔴 做多 ' : '🟢 做空 ') + fmt_(px);
+    notify_(flat ? '⚠️ SOP 偏平｜' + side : '⚡' + (er != null ? '⭐' : '') + ' 可立刻下單｜' + side,
+      verdict_(er, fiveState_(dir, props)) + '\n\nSOP 全部符合：傑哥帶狀翻' + (dir > 0 ? '多' : '空') + '＋順 60 分K 吊燈＋不追價\n' + slopeLine_(er) + '\n🛡 智慧單：移動停利 ' + TRAIL + ' 點（初始停損 ' + fmt_(px - dir * TRAIL) + '）\n' + fiveAlign_(dir, props),
       'zap', 5);
   } catch (err) { console.warn('⚡ 通知失敗：' + err); }
   const chat = entryChat_();
   if (!chat) return;
-  const head = (dir > 0 ? '🚨🔴 要下單：做多 ' : '🚨🟢 要下單：做空 ') + fmt_(px) + (er != null && er >= SLOPE_ER ? ' ⭐有斜率' : ' ⚠️偏平');
-  tgSendTo_(chat, '<b>' + esc_(head) + '</b>\n' + esc_(slopeLine_(er)) + '\n' + esc_(body) + '\n<a href="' + APP_URL + '">打開 App</a>');
+  const flat2 = er != null && er < SLOPE_ER, head = (flat2 ? '⚠️ SOP 偏平｜' : '🚨 要下單｜') + (dir > 0 ? '🔴 做多 ' : '🟢 做空 ') + fmt_(px) + (er != null && !flat2 ? ' ⭐有斜率' : '');
+  tgSendTo_(chat, '<b>' + esc_(head) + '</b>\n' + esc_(verdict_(er, fiveState_(dir, props))) + '\n' + esc_(slopeLine_(er)) + '\n' + esc_(body) + '\n<a href="' + APP_URL + '">打開 App</a>');
   props.setProperty('remind', JSON.stringify({ head: head, left: ENTRY_REPEAT - 1, n: 1, at: Date.now() }));
 }
 function remindTick_(props) {
@@ -447,7 +447,7 @@ function fmt_(v) { return Math.round(v).toLocaleString('en-US'); }
 // 12/03 使用者要求：Telegram 群組暫時只發「小賓5/60」（和每週復盤）；其他訊號照常記錄、跑模擬單，只是不推群組。改回 false 就恢復。
 // 12/17 使用者改：群組只發「吊燈＋帶狀」SOP（⚡ 可立刻下單）和每週復盤；小賓5/60 與其他訊號照常記錄、不推。改回 false＝全部恢復。
 const TG_ONLY_XB = true;
-const TG_ALLOW = /可立刻下單|每週復盤/;
+const TG_ALLOW = /可立刻下單|SOP 偏平|每週復盤/;
 function tgAllowed_(title) { return !TG_ONLY_XB || TG_ALLOW.test(String(title || '')); }
 function notify_(title, message, tag, priority) {
   if (!tgAllowed_(title)) { console.log('（群組暫停）' + title); return; }
@@ -673,12 +673,27 @@ function entryBody_(dir, px, timeTxt, up, lo, props, d, at, er) {
   ].join('\n');
 }
 /** 傑哥進場時，五線（15 分K）是不是同方向。回測 9/2～11/12：SOP＋五線 ≥5 條同向勝率 50%、每筆 +82；沒同向的 146 筆合計只 +439 */
-function fiveAlign_(dir, props) {
+function fiveState_(dir, props) {
   const f5 = JSON.parse(props.getProperty('f5') || 'null');
-  if (!f5 || !f5.c || f5.c.length < 242) return '五線：資料不足';
+  if (!f5 || !f5.c || f5.c.length < 242) return null;
   const i = f5.c.length - 1, k = fiveCount_(f5.c, i, dir), o = fiveCount_(f5.c, i, -dir);
-  return k >= 3 ? '✅ 五線同向（' + (FIVE_NAME[k] || k + ' 條') + (dir > 0 ? '多' : '空') + '，15 分K）'
-                : '⚠️ 五線沒同向（' + (dir > 0 ? '多 ' + k + '／空 ' + o : '空 ' + k + '／多 ' + o) + ' 條），回測這種單幾乎不賺';
+  return { k: k, o: o, s: k >= 3 ? 1 : o >= 3 ? -1 : 0 };   // 1＝同向、-1＝反向、0＝還沒表態
+}
+// 12/17：「還沒表態」和「反向」分開。11/16～12/17 SOP-180：有斜率＋未表態 37 筆勝 41%、平均 +92，跟有斜率整體一樣，所以未表態是中性，不再寫「幾乎不賺」
+function fiveAlign_(dir, props) {
+  const f = fiveState_(dir, props);
+  if (!f) return '五線：資料不足';
+  const w = d => d > 0 ? '多' : '空';
+  return f.s > 0 ? '✅ 五線同向（' + (FIVE_NAME[f.k] || f.k + ' 條') + w(dir) + '，15 分K）'
+    : f.s < 0 ? '⚠️ 五線反向（15 分K 已經是' + (FIVE_NAME[f.o] || f.o + ' 條') + w(-dir) + '）'
+    : '➖ 五線還沒表態（15 分K 比較慢，中性，看斜率就好）';
+}
+/** ⚡ 通知最上面的一行總結：先看斜率，再看五線 */
+function verdict_(er, f) {
+  const fv = !f ? '' : f.s > 0 ? '五線同向' : f.s < 0 ? '五線反向' : '五線未表態';
+  if (er == null) return fv;
+  if (er >= SLOPE_ER) return '⭐ 有斜率' + (fv ? '，' + fv : '') + (f && f.s < 0 ? ' → 可做，留意反向' : ' → 照 SOP 做');
+  return '⚠️ 偏平' + (fv ? '，' + fv : '') + (f && f.s > 0 ? ' → 可做可不做' : ' → 建議跳過');
 }
 function testEntry() { const p = PropertiesService.getScriptProperties(), d = chartData_('WTM&'), px = Number(d.quote && d.quote.price) || 47000; notify_('【測試】' + entryTitle_(1, px), entryBody_(1, px, '測試', px + 20, px - 20, p, d, Date.now()), 'red_circle', 4); }
 
