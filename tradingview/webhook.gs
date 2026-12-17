@@ -195,7 +195,7 @@ function monitor() {
           const title = (er != null && er >= CHASE_ER ? '⛔ 追價別進｜' : '') + entryTitle_(st.dir, b.c), body = entryBody_(st.dir, b.c, timeTxt, up, lo, props, d, b.t + 300000, er);
           notify_(title, body, st.dir > 0 ? 'red_circle' : 'green_circle', 5);
           const ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0;
-          if (ce === st.dir && er != null && er < CHASE_ER) entryAlert_(props, st.dir, b.c, body);
+          if (ce === st.dir && er != null && er < CHASE_ER) entryAlert_(props, st.dir, b.c, body, er);
         }
       } else if (!quiet && NOTIFY_WARN && st.pend && st.cnt === 1) {
         notify_(`預警｜帶狀可能翻${st.pend > 0 ? '多' : '空'}`, `${timeTxt} 第 1 根收在帶狀${st.pend > 0 ? '上方' : '下方'}，再 1 根就翻向\n微台 ${fmt_(b.c)}`, 'warning', 3);
@@ -224,6 +224,15 @@ function effRatio_(closes) {
   const n = closes.length; if (n <= CHASE_BARS) return null;
   let s = 0; for (let k = n - CHASE_BARS; k < n; k++) s += Math.abs(closes[k] - closes[k - 1]);
   return s ? Math.abs(closes[n - 1] - closes[n - 1 - CHASE_BARS]) / s : 0;
+}
+// 📐 斜率（傑哥：通道要有斜率才做、盤整不做）＝翻向前 2 小時的效率。
+// 11/16～12/17 SOP-180 模擬單 96 筆：效率 ≥0.1 → 44 筆勝 41%、平均 +100；<0.1 → 52 筆勝 29%、平均 −27。
+const SLOPE_ER = 0.1;
+function slopeLine_(er) {
+  if (er == null) return '';
+  return er >= SLOPE_ER
+    ? '📐 有斜率 ✅（效率 ' + er.toFixed(2) + '）｜過去這類 44 筆勝 41%、平均 +100 點'
+    : '📐 偏平 ⚠️ 盤整味重（效率 ' + er.toFixed(2) + '）｜過去這類 52 筆勝 29%、平均 −27 點，可考慮跳過';
 }
 function chaseLine_(er) {
   if (er == null) return '';
@@ -390,26 +399,26 @@ function testFive() { const p = PropertiesService.getScriptProperties(); const f
 const ENTRY_REPEAT = 3;
 function entryChat_() { return PropertiesService.getScriptProperties().getProperty('tgEntryChat'); }
 function tgSendTo_(chat, html) {
-  if (TG_ONLY_XB && !/小賓5\/60/.test(html) && !/群組設定完成/.test(html)) return;   // 群組暫停期間「⚡ 要下單」群組也不發
   if (!TG_TOKEN || !chat) return;
   UrlFetchApp.fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     payload: JSON.stringify({ chat_id: chat, text: html, parse_mode: 'HTML', disable_web_page_preview: true }),
   });
 }
-function entryAlert_(props, dir, px, body) {
+function entryAlert_(props, dir, px, body, er) {
   sigLog_('⚡SOP', dir, px, { zs: dir });
   try { paperOrder_('SOP', dir, px, '⚡ SOP 全部符合'); } catch (err) { console.warn('模擬下單失敗：' + err); }
   // 原本群組也另發一則短的「⚡ 可立刻下單」，跟一般翻向通知分開，一眼就看得到
   try {
-    notify_('⚡ 可立刻下單｜' + (dir > 0 ? '做多 ' : '做空 ') + fmt_(px),
-      'SOP 全部符合：傑哥翻' + (dir > 0 ? '多' : '空') + '＋順主開關＋不追價\n🛡 智慧單：移動停利 ' + TRAIL + ' 點（初始停損 ' + fmt_(px - dir * TRAIL) + '）\n' + fiveAlign_(dir, props),
+    const star = er != null && er >= SLOPE_ER ? '⭐' : '';
+    notify_('⚡' + star + ' 可立刻下單｜' + (dir > 0 ? '做多 ' : '做空 ') + fmt_(px),
+      'SOP 全部符合：傑哥帶狀翻' + (dir > 0 ? '多' : '空') + '＋順 60 分K 吊燈＋不追價\n' + slopeLine_(er) + '\n🛡 智慧單：移動停利 ' + TRAIL + ' 點（初始停損 ' + fmt_(px - dir * TRAIL) + '）\n' + fiveAlign_(dir, props),
       'zap', 5);
   } catch (err) { console.warn('⚡ 通知失敗：' + err); }
   const chat = entryChat_();
   if (!chat) return;
-  const head = (dir > 0 ? '🚨🔴 要下單：做多 ' : '🚨🟢 要下單：做空 ') + fmt_(px);
-  tgSendTo_(chat, '<b>' + esc_(head) + '</b>\n' + esc_(body) + '\n<a href="' + APP_URL + '">打開 App</a>');
+  const head = (dir > 0 ? '🚨🔴 要下單：做多 ' : '🚨🟢 要下單：做空 ') + fmt_(px) + (er != null && er >= SLOPE_ER ? ' ⭐有斜率' : ' ⚠️偏平');
+  tgSendTo_(chat, '<b>' + esc_(head) + '</b>\n' + esc_(slopeLine_(er)) + '\n' + esc_(body) + '\n<a href="' + APP_URL + '">打開 App</a>');
   props.setProperty('remind', JSON.stringify({ head: head, left: ENTRY_REPEAT - 1, n: 1, at: Date.now() }));
 }
 function remindTick_(props) {
@@ -436,8 +445,10 @@ function wma_(arr, n) { let a = 0; for (let k = 0; k < n; k++) a += arr[arr.leng
 function fmt_(v) { return Math.round(v).toLocaleString('en-US'); }
 
 // 12/03 使用者要求：Telegram 群組暫時只發「小賓5/60」（和每週復盤）；其他訊號照常記錄、跑模擬單，只是不推群組。改回 false 就恢復。
+// 12/17 使用者改：群組只發「吊燈＋帶狀」SOP（⚡ 可立刻下單）和每週復盤；小賓5/60 與其他訊號照常記錄、不推。改回 false＝全部恢復。
 const TG_ONLY_XB = true;
-function tgAllowed_(title) { return !TG_ONLY_XB || /小賓5\/60|每週復盤/.test(String(title || '')); }
+const TG_ALLOW = /可立刻下單|每週復盤/;
+function tgAllowed_(title) { return !TG_ONLY_XB || TG_ALLOW.test(String(title || '')); }
 function notify_(title, message, tag, priority) {
   if (!tgAllowed_(title)) { console.log('（群組暫停）' + title); return; }
   if (TG_TOKEN) {
@@ -593,7 +604,7 @@ function reentryLine_(dir, props) {
   const zs = JSON.parse(props.getProperty('zs') || '{}');
   if (zs.dir !== dir || !zs.bars) return '';
   const er = effRatio_(zs.bars.map(x => x.c));
-  if (er != null && er < CHASE_ER) { const last = zs.bars[zs.bars.length - 1]; try { entryAlert_(props, dir, last.c, '主開關轉' + (dir > 0 ? '多' : '空') + '，傑哥帶狀已同方向＝補進場\n' + chaseLine_(er)); } catch (err) { console.warn(err); } }
+  if (er != null && er < CHASE_ER) { const last = zs.bars[zs.bars.length - 1]; try { entryAlert_(props, dir, last.c, '主開關轉' + (dir > 0 ? '多' : '空') + '，傑哥帶狀已同方向＝補進場\n' + chaseLine_(er), er); } catch (err) { console.warn(err); } }
   return '\n\n傑哥帶狀已經同方向' + (er != null && er >= CHASE_ER ? '，但' + chaseLine_(er).replace('⛔ 追價：', '⛔ 屬於追價：') : '→ 可補進場\n' + chaseLine_(er));
 }
 
