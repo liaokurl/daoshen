@@ -1247,7 +1247,11 @@ function paperTick_(d) {
       const h = q.high[i], l = q.low[i]; if (h == null || l == null) continue;
       const t = fixYahoo_(ts[i] * 1000 - 60000); if (t < pos.lastT) continue;
       const stop = pos.best - pos.side * tr;
-      if (!pos.follow && ((pos.side > 0 && l <= stop) || (pos.side < 0 && h >= stop))) { paperNotifyClose_([paperClose_(st, book, stop, '打到移動停利 ' + tr, t + 60000)], '模擬出場｜' + book); changed = true; break; }
+      if (!pos.follow && ((pos.side > 0 && l <= stop) || (pos.side < 0 && h >= stop))) {
+        // 12/18：跳空開盤直接越過停損時，真實會用開盤價成交（例：12/18 08:45 開 39,578，停損 39,931 → 真實約 −419，不是 −66）
+        const o = q.open && q.open[i] != null ? q.open[i] : stop, gap = pos.side > 0 ? o < stop : o > stop, px = gap ? o : stop;
+        paperNotifyClose_([paperClose_(st, book, px, gap ? '跳空越過移動停利 ' + tr + '，開盤價成交' : '打到移動停利 ' + tr, t + 60000)], '模擬出場｜' + book); changed = true; break;
+      }
       pos.best = pos.side > 0 ? Math.max(pos.best, h) : Math.min(pos.best, l);
       pos.lastT = t + 60000; changed = true;
       const fc = PAPER_BOOKS[book] && PAPER_BOOKS[book].follow;
