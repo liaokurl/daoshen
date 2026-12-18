@@ -1307,7 +1307,7 @@ function paperView_() {
   const rows = k ? sh.getRange(n - k + 1, 1, k, 7).getValues() : [];
   const P = PropertiesService.getScriptProperties(), lp = JSON.parse(P.getProperty('lastPx') || 'null'), zs = JSON.parse(P.getProperty('zs') || '{}'), ce = JSON.parse(P.getProperty('ce') || '{}');
   const px = lp ? lp.c : paperLastPx_();
-  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null,
+  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(),
     status: paperStatus_(st.books || {}, px), events: JSON.parse(P.getProperty('atev') || '[]'),
     market: { zs: zs.dir || 0, ce: ce.dir || 0, er: zs.bars && zs.bars.length > 24 ? effRatio_(zs.bars.map(x => x.c)) : null, slopeEr: SLOPE_ER },
     trades: rows.map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), book: r[1], act: r[2], side: r[3], px: r[4], pnl: r[5] === '' ? null : Number(r[5]), note: r[6] })) };
