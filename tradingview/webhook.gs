@@ -196,6 +196,7 @@ function monitor() {
           notify_(title, body, st.dir > 0 ? 'red_circle' : 'green_circle', 5);
           const ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0;
           if (ce === st.dir && er != null && er < CHASE_ER) entryAlert_(props, st.dir, b.c, body, er);
+          else evLog_({ book: 'SOP', act: 'skip', side: st.dir, px: b.c, er: er, why: '傑哥翻' + (st.dir > 0 ? '多' : '空') + '，但' + (ce !== st.dir ? '逆 60 分K 吊燈（吊燈' + (ce > 0 ? '多' : ce < 0 ? '空' : '未定') + '）' : '追價（效率 ' + (er == null ? '?' : er.toFixed(2)) + ' ≥ ' + CHASE_ER + '）') + '，SOP 不成立' });
         }
       } else if (!quiet && NOTIFY_WARN && st.pend && st.cnt === 1) {
         notify_(`預警｜帶狀可能翻${st.pend > 0 ? '多' : '空'}`, `${timeTxt} 第 1 根收在帶狀${st.pend > 0 ? '上方' : '下方'}，再 1 根就翻向\n微台 ${fmt_(b.c)}`, 'warning', 3);
@@ -207,7 +208,7 @@ function monitor() {
     props.setProperty('zs', JSON.stringify(st));
     try {
       const qq = d.indicators.quote[0], cl = qq.close || [];
-      let lastC = null; for (let k = cl.length - 1; k >= 0; k--) if (cl[k] != null) { lastC = cl[k]; break; }
+      let lastC = null; for (let k = cl.length - 1; k >= 0; k--) if (cl[k] != null) { lastC = cl[k]; props.setProperty('lastPx', JSON.stringify({ t: fixYahoo_(d.timestamp[k] * 1000), c: lastC })); break; }
       xbTick_(props, fresh.map(b => ({ t: fixYahoo_(b.t), c: b.c })), bars.map(b => ({ t: fixYahoo_(b.t), c: b.c })), lastC);   // 週五夜盤 Yahoo 時間要先拉回
     } catch (err) { console.warn('小賓5/60 失敗：' + err); }
     ceUpdate_(d, props);
@@ -1198,6 +1199,7 @@ function paperClose_(st, book, px, why, at) {
   st.seq++; st.orders.push({ id: st.seq, at: at, book: book, act: 'close', side: -pos.side, qty: 1, px: px, why: why });
   paperSheet_().appendRow([new Date(at), book, '出場（' + why + '）', pos.side > 0 ? '多' : '空', px, pnl, '進場 ' + pos.px + (pos.test ? '｜測試' : '')]);
   delete st.books[book];
+  if (!pos.test) evLog_({ book: book, act: 'close', side: -pos.side, px: px, why: why + '｜進場 ' + fmt_(pos.px) + '，' + (pnl >= 0 ? '+' : '') + Math.round(pnl) + ' 點' });
   return { book: book, pnl: pnl, line: (pnl >= 0 ? '✅ ' : '❌ ') + book + ' ' + (pos.side > 0 ? '多單' : '空單') + '：' + fmt_(pos.px) + ' → ' + fmt_(px) + '，' + (pnl >= 0 ? '+' : '') + Math.round(pnl) + ' 點（' + why + '）' };
 }
 function paperNotifyClose_(rs, title) {
@@ -1212,12 +1214,15 @@ function paperOrder_(src, side, px, why, test, er) {
   st.books = st.books || {}; st.orders = st.orders || [];
   const cfg = test ? { '測試': { src: src, trail: PAPER_TRAIL } } : PAPER_BOOKS;
   const opened = [], closed = [];
+  if (!test) Object.keys(cfg).filter(b => cfg[b].src === src && cfg[b].minEr && !(er != null && er >= cfg[b].minEr)).forEach(book =>
+    evLog_({ book: book, act: 'skip', side: side, px: px, er: er, why: why + '，但偏平（效率 ' + (er == null ? '?' : er.toFixed(2)) + ' < ' + cfg[book].minEr + '），這本只做有斜率' + (st.books[book] ? '；原本的' + (st.books[book].side > 0 ? '多單' : '空單') + '照抱' : '') }));
   Object.keys(cfg).filter(b => cfg[b].src === src && !(cfg[b].minEr && !(er != null && er >= cfg[b].minEr))).forEach(book => {
     const pos = st.books[book], tr = cfg[book].trail === 'atr' ? paperAtrTrail_() : cfg[book].trail;
-    if (pos && pos.side === side) return;
+    if (pos && pos.side === side) { if (!test) evLog_({ book: book, act: 'skip', side: side, px: px, er: er, why: why + '，但已經有同方向' + (side > 0 ? '多單' : '空單') + '（' + fmt_(pos.px) + '），不加碼' }); return; }
     if (pos) closed.push(paperClose_(st, book, px, '反向訊號反手', now));
     st.seq++; st.orders.push({ id: st.seq, at: now, book: book, act: 'open', side: side, qty: 1, px: px, why: why, trail: tr });
-    st.books[book] = { side: side, px: px, t: now, best: px, lastT: now, trail: tr, test: !!test };
+    st.books[book] = { side: side, px: px, t: now, best: px, lastT: now, trail: tr, test: !!test, er: er };
+    if (!test) evLog_({ book: book, act: 'open', side: side, px: px, er: er, why: why + '｜移動停利 ' + tr + '，初始停損 ' + fmt_(px - side * tr) });
     paperSheet_().appendRow([new Date(now), book, '進場', side > 0 ? '多' : '空', px, '', why + (test ? '｜測試' : '')]);
     opened.push(book + '：停損 ' + fmt_(px - side * tr) + '（移動 ' + tr + ' 點）');
   });
@@ -1257,6 +1262,7 @@ function paperTick_(d) {
       const fc = PAPER_BOOKS[book] && PAPER_BOOKS[book].follow;
       if (fc && !pos.follow && (pos.best - pos.px) * pos.side >= fc) {
         pos.follow = true;
+        evLog_({ book: book, act: 'follow', side: pos.side, px: pos.best, why: '賺到 ' + fc + ' 點，停用移動停利，改跟斜率出場' });
         notify_('🧪 斜率跟隨｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '；之後 5 分K 斜率變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '或傑哥反向翻才出場\n（模擬交易）', 'test_tube', 3);
       }
     }
@@ -1274,11 +1280,36 @@ function paperFollowBar_(c, up, lo, er) {
   });
   if (rs.length) { paperNotifyClose_(rs, '斜率跟隨 出場'); paperSave_(st); }
 }
+/** 給自動下單程式的事件紀錄：每個訊號做了什麼、沒做的理由（最近 60 則） */
+function evLog_(e) {
+  try {
+    const p = PropertiesService.getScriptProperties(), a = JSON.parse(p.getProperty('atev') || '[]');
+    e.at = e.at || Date.now(); a.push(e);
+    let s = JSON.stringify(a.slice(-60)); while (s.length > 8500) { a.shift(); s = JSON.stringify(a.slice(-60)); }
+    p.setProperty('atev', s);
+  } catch (err) { console.warn('事件紀錄失敗：' + err); }
+}
+/** 每本帳目前的狀態文字：移動停利還是跟斜率、停損在哪、浮動損益 */
+function paperStatus_(books, px) {
+  const o = {};
+  Object.keys(books).forEach(b => {
+    const p = books[b], tr = p.trail || PAPER_TRAIL, fc = (PAPER_BOOKS[b] || {}).follow;
+    const pnl = px != null ? Math.round((px - p.px) * p.side) : null, stop = p.best - p.side * tr;
+    o[b] = { side: p.side, entry: p.px, best: p.best, pnl: pnl, mode: p.follow ? 'follow' : 'trail', stop: p.follow ? null : stop,
+      text: p.follow ? '跟斜率中：斜率變平（效率 < ' + SLOPE_ER + '）、收盤' + (p.side > 0 ? '跌破下軌' : '站上上軌') + '或傑哥反向翻才出場'
+                     : '移動停利 ' + tr + '：停損 ' + fmt_(Math.round(stop)) + (fc ? '｜再賺到 ' + fc + ' 點（' + fmt_(p.px + p.side * fc) + '）改跟斜率' : '') };
+  });
+  return o;
+}
 /** App 讀取：目前倉位、最近成交、下單佇列 */
 function paperView_() {
   const st = paperState_(), sh = paperSheet_(), n = sh.getLastRow(), k = Math.min(300, Math.max(0, n - 1));
   const rows = k ? sh.getRange(n - k + 1, 1, k, 7).getValues() : [];
-  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: paperLastPx_(),
+  const P = PropertiesService.getScriptProperties(), lp = JSON.parse(P.getProperty('lastPx') || 'null'), zs = JSON.parse(P.getProperty('zs') || '{}'), ce = JSON.parse(P.getProperty('ce') || '{}');
+  const px = lp ? lp.c : paperLastPx_();
+  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null,
+    status: paperStatus_(st.books || {}, px), events: JSON.parse(P.getProperty('atev') || '[]'),
+    market: { zs: zs.dir || 0, ce: ce.dir || 0, er: zs.bars && zs.bars.length > 24 ? effRatio_(zs.bars.map(x => x.c)) : null, slopeEr: SLOPE_ER },
     trades: rows.map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), book: r[1], act: r[2], side: r[3], px: r[4], pnl: r[5] === '' ? null : Number(r[5]), note: r[6] })) };
 }
 /** 測試：開一張測試多單、馬上平倉，確認 Telegram 和 App 都收得到（網址加 ?action=papertest&key=密碼） */
