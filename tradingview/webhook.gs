@@ -11,6 +11,7 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.action === 'chart') return chart_(p.symbol || 'WTX&');
   if (p.action === 'paper') return json_(paperView_());
+  if (p.action === 'nlog') return json_(nlogView_(Math.min(100, Number(p.limit) || 40)));
   if (p.action === 'review') return json_(reviewStats_(Number(p.days) || 28));
   if (p.action === 'reviewsend' && p.key === KEY) { weeklyReview_(); return json_({ ok: true }); }
   if (p.action === 'papertest' && p.key === KEY) return json_(paperTest_());
@@ -503,7 +504,23 @@ function fmt_(v) { return Math.round(v).toLocaleString('en-US'); }
 const TG_ONLY_XB = true;
 const TG_ALLOW = /可立刻下單|SOP 偏平|斜率跟隨|每週復盤/;
 function tgAllowed_(title) { return !TG_ONLY_XB || TG_ALLOW.test(String(title || '')); }
+// 12/22：每則推播（含群組沒發的）都記到「推播紀錄」分頁，電腦自動下單視窗的資訊欄讀 ?action=nlog 顯示
+function nlog_(title, message, sent) {
+  try {
+    const ss = SpreadsheetApp.getActive(); let sh = ss.getSheetByName('推播紀錄');
+    if (!sh) { sh = ss.insertSheet('推播紀錄'); sh.appendRow(['時間', '標題', '內容', '有發群組']); }
+    sh.appendRow([new Date(), String(title || ''), String(message || '').slice(0, 1500), sent ? '是' : '否']);
+    const n = sh.getLastRow(); if (n > 3000) sh.deleteRows(2, n - 2500);
+  } catch (err) { console.warn('推播紀錄失敗：' + err); }
+}
+function nlogView_(limit) {
+  const sh = SpreadsheetApp.getActive().getSheetByName('推播紀錄'); if (!sh) return { items: [] };
+  const n = sh.getLastRow(), k = Math.min(limit || 40, Math.max(0, n - 1));
+  const rows = k ? sh.getRange(n - k + 1, 1, k, 4).getValues() : [];
+  return { items: rows.reverse().map(r => ({ t: r[0] instanceof Date ? r[0].getTime() : null, title: String(r[1]), text: String(r[2]), sent: r[3] === '是' })) };
+}
 function notify_(title, message, tag, priority) {
+  nlog_(title, message, tgAllowed_(title));
   if (!tgAllowed_(title)) { console.log('（群組暫停）' + title); return; }
   if (TG_TOKEN) {
     try { telegram_(title, message); } catch (err) { console.warn('Telegram 失敗：' + err); }
