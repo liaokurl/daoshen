@@ -1169,7 +1169,7 @@ const PAPER_BOOKS = {
   'SOP-180': { src: 'SOP', trail: 180, note: '傑哥 SOP｜移動停利 180' },
   'SOP-ATR': { src: 'SOP', trail: 'atr', note: '傑哥 SOP｜移動停利 3×ATR' },
   // 12/18 回測 9/2～12/17 只做有斜率：固定 180 → 95 筆 +4,409；賺 350 後改跟斜率 → 95 筆 +6,063，回落同為 −809
-  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率（斜率變平、收盤破通道或反向翻才出場）' },
+  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本或反向翻才出場）' },
   'Plutus-180': { src: 'Plutus', trail: 180, note: 'Plutus 三合一＋順主開關｜移動停利 180' },
 };
 // SOP-ATR：進場當下用最近 14 根 5 分K 平均高低差 ×3 當移動停利（盤靜窄、盤亂寬），夾在 120～600 點
@@ -1252,6 +1252,12 @@ function paperTick_(d) {
       const h = q.high[i], l = q.low[i]; if (h == null || l == null) continue;
       const t = fixYahoo_(ts[i] * 1000 - 60000); if (t < pos.lastT) continue;
       const stop = pos.best - pos.side * tr;
+      // 12/21 使用者要求：賺 350 改跟斜率後加保本（成本 +5 點），防突然大洗
+      const be = pos.px + pos.side * FOLLOW_BE;
+      if (pos.follow && ((pos.side > 0 && l <= be) || (pos.side < 0 && h >= be))) {
+        const o = q.open && q.open[i] != null ? q.open[i] : be, gap = pos.side > 0 ? o < be : o > be, px = gap ? o : be;
+        paperNotifyClose_([paperClose_(st, book, px, gap ? '跳空越過保本（成本+' + FOLLOW_BE + '），開盤價成交' : '回到保本（成本+' + FOLLOW_BE + '）出場', t + 60000)], '模擬出場｜' + book); changed = true; break;
+      }
       if (!pos.follow && ((pos.side > 0 && l <= stop) || (pos.side < 0 && h >= stop))) {
         // 12/18：跳空開盤直接越過停損時，真實會用開盤價成交（例：12/18 08:45 開 39,578，停損 39,931 → 真實約 −419，不是 −66）
         const o = q.open && q.open[i] != null ? q.open[i] : stop, gap = pos.side > 0 ? o < stop : o > stop, px = gap ? o : stop;
@@ -1263,7 +1269,7 @@ function paperTick_(d) {
       if (fc && !pos.follow && (pos.best - pos.px) * pos.side >= fc) {
         pos.follow = true;
         evLog_({ book: book, act: 'follow', side: pos.side, px: pos.best, why: '賺到 ' + fc + ' 點，停用移動停利，改跟斜率出場' });
-        notify_('🧪 斜率跟隨｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '；之後 5 分K 斜率變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '或傑哥反向翻才出場\n（模擬交易）', 'test_tube', 3);
+        notify_('🧪 斜率跟隨｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '，改設保本 ' + fmt_(pos.px + pos.side * FOLLOW_BE) + '（成本+' + FOLLOW_BE + '）；之後 5 分K 斜率連續 ' + FOLLOW_FLAT_N + ' 根變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '、回到保本或傑哥反向翻才出場\n（模擬交易）', 'test_tube', 3);
       }
     }
   });
@@ -1272,14 +1278,19 @@ function paperTick_(d) {
 /** 每根收完的 5 分K：斜率跟隨帳已切換的話，斜率變平或收盤破通道就出場 */
 function paperFollowBar_(c, up, lo, er) {
   const st = paperState_(); if (!st.books) return;
-  const rs = [];
+  const rs = []; let changed = false;
   Object.keys(st.books).forEach(book => {
     const pos = st.books[book]; if (!pos || !pos.follow) return;
-    const why = er != null && er < SLOPE_ER ? '斜率變平（效率 ' + er.toFixed(2) + '）' : (pos.side > 0 && c < lo) ? '收盤跌破通道下軌' : (pos.side < 0 && c > up) ? '收盤站上通道上軌' : '';
+    // 12/21：斜率變平要連續 FOLLOW_FLAT_N 根（15 分鐘）才出場；回測 9/2～12/18 一根就出 +5,435 → 連續 3 根 +5,696（只差在 8 筆斜率出場）
+    pos.flatN = er != null && er < SLOPE_ER ? (pos.flatN || 0) + 1 : 0;
+    const why = pos.flatN >= FOLLOW_FLAT_N ? '斜率連續 ' + pos.flatN + ' 根變平（效率 ' + er.toFixed(2) + '）' : (pos.side > 0 && c < lo) ? '收盤跌破通道下軌' : (pos.side < 0 && c > up) ? '收盤站上通道上軌' : '';
     if (why) rs.push(paperClose_(st, book, c, why, Date.now()));
+    else changed = true;
   });
   if (rs.length) { paperNotifyClose_(rs, '斜率跟隨 出場'); paperSave_(st); }
+  else if (changed) paperSave_(st);
 }
+const FOLLOW_FLAT_N = 3, FOLLOW_BE = 5;
 /** 給自動下單程式的事件紀錄：每個訊號做了什麼、沒做的理由（最近 60 則） */
 function evLog_(e) {
   try {
@@ -1296,7 +1307,7 @@ function paperStatus_(books, px) {
     const p = books[b], tr = p.trail || PAPER_TRAIL, fc = (PAPER_BOOKS[b] || {}).follow;
     const pnl = px != null ? Math.round((px - p.px) * p.side) : null, stop = p.best - p.side * tr;
     o[b] = { side: p.side, entry: p.px, best: p.best, pnl: pnl, mode: p.follow ? 'follow' : 'trail', stop: p.follow ? null : stop,
-      text: p.follow ? '跟斜率中：斜率變平（效率 < ' + SLOPE_ER + '）、收盤' + (p.side > 0 ? '跌破下軌' : '站上上軌') + '或傑哥反向翻才出場'
+      text: p.follow ? '跟斜率中：保本 ' + fmt_(p.px + p.side * FOLLOW_BE) + '｜斜率連續 ' + FOLLOW_FLAT_N + ' 根變平（效率 < ' + SLOPE_ER + '）、收盤' + (p.side > 0 ? '跌破下軌' : '站上上軌') + '或傑哥反向翻才出場'
                      : '移動停利 ' + tr + '：停損 ' + fmt_(Math.round(stop)) + (fc ? '｜再賺到 ' + fc + ' 點（' + fmt_(p.px + p.side * fc) + '）改跟斜率' : '') };
   });
   return o;
