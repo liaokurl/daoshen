@@ -208,7 +208,12 @@ function monitor() {
     props.setProperty('zs', JSON.stringify(st));
     try {
       const qq = d.indicators.quote[0], cl = qq.close || [];
-      let lastC = null; for (let k = cl.length - 1; k >= 0; k--) if (cl[k] != null) { lastC = cl[k]; props.setProperty('lastPx', JSON.stringify({ t: fixYahoo_(d.timestamp[k] * 1000), c: lastC })); break; }
+      let lastC = null; for (let k = cl.length - 1; k >= 0; k--) if (cl[k] != null) {
+        lastC = cl[k]; const nt = fixYahoo_(d.timestamp[k] * 1000), old = JSON.parse(props.getProperty('lastPx') || 'null');
+        // 12/21：Yahoo 偶爾回舊的快取資料，時間不准倒退（不然電腦端會誤判「刀神報價停住」）
+        if (!old || nt >= old.t) props.setProperty('lastPx', JSON.stringify({ t: nt, c: lastC }));
+        break;
+      }
       xbTick_(props, fresh.map(b => ({ t: fixYahoo_(b.t), c: b.c })), bars.map(b => ({ t: fixYahoo_(b.t), c: b.c })), lastC);   // 週五夜盤 Yahoo 時間要先拉回
     } catch (err) { console.warn('小賓5/60 失敗：' + err); }
     ceUpdate_(d, props);
