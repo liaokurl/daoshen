@@ -49,6 +49,7 @@ function jgChannelPost_(body, at) {
   sh.appendRow([new Date(at || Date.now()), parts[1] || ''].concat(parts.slice(2, 13).map(num)));
 }
 function postHandle_(body, at) {
+  if (/^\s*刀神行情\|/.test(body || '')) { try { tvBarPost_(body); } catch (err) { console.warn('TV 行情處理失敗：' + err); } return; }
   if (/^\s*傑哥通道\|/.test(body || '')) { try { jgChannelPost_(body, at); } catch (err) { console.warn('傑哥通道紀錄失敗：' + err); } return; }
   sheet_().appendRow([new Date(at || Date.now()), body]);
   if (plutusKind_(body)) { try { plutusPost_(body, at); } catch (err) { console.warn('Plutus 快訊處理失敗：' + err); } return; }
@@ -56,6 +57,50 @@ function postHandle_(body, at) {
   // TradingView 快訊（狙擊、傑哥…）也轉寄 Email；取樣器的資料不寄
   // 狙擊快訊只拿來做「雙重確認」，不另外轉發，避免通知太多
   if (body && body.indexOf('戰神通道') < 0 && !sniperSide_(body) && !/狙擊|Sniper/.test(body)) notify_('TradingView 快訊｜' + body.slice(0, 60), body, 'bell', 4);
+}
+
+// ===== 12/21 TradingView 即時 1 分K（TMF1!）：指標「刀神行情推送」每根收盤傳「刀神行情|開盤時間ms|開|高|低|收」 =====
+// 存最近 150 根，監控時蓋在 Yahoo 的資料上（Yahoo 會延遲、偶爾回舊快取）；TV 斷掉就自動只用 Yahoo
+const TV_KEEP = 150;
+function tvBarPost_(body) {
+  const x = String(body).split('|').map(v => Number(String(v).replace(/,/g, '').trim()));
+  const t = x[1], o = x[2], h = x[3], l = x[4], c = x[5];
+  if (!(t > 1e12) || ![o, h, l, c].every(v => isFinite(v) && v > 0)) return;
+  const P = PropertiesService.getScriptProperties(), a = JSON.parse(P.getProperty('tvbars') || '[]');
+  const m = Math.round(t / 60000), i = a.findIndex(r => r[0] === m), row = [m, o, h, l, c];
+  if (i >= 0) a[i] = row; else a.push(row);
+  a.sort((p, q) => p[0] - q[0]);
+  P.setProperty('tvbars', JSON.stringify(a.slice(-TV_KEEP)));
+  P.setProperty('tvLast', String(Date.now()));
+}
+/** 真實時間 → Yahoo 標的時間（週五夜盤 Yahoo 標成週日／週一，跟 fixYahoo_ 相反） */
+function toYahoo_(ms) {
+  const t = new Date(ms + 8 * H), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
+  if ((wd === 5 && m >= 15 * 60) || (wd === 6 && m < 5 * 60 + 5)) return ms + 48 * H;
+  return ms;
+}
+/** 把 TV 的即時 1 分K 合進 Yahoo 的資料（同一分鐘以 TV 為準，Yahoo 還沒有的補在後面） */
+function mergeTv_(d) {
+  try {
+    if (!d || !d.timestamp) return d;
+    const P = PropertiesService.getScriptProperties(), tvLast = Number(P.getProperty('tvLast') || 0);
+    if (Date.now() - tvLast > 10 * 60000) return d;            // TV 超過 10 分鐘沒送，不用（可能快訊停了）
+    const a = JSON.parse(P.getProperty('tvbars') || '[]'); if (!a.length) return d;
+    const q = d.indicators.quote[0], idx = {};
+    d.timestamp.forEach((ts, i) => { idx[ts] = i; });
+    let added = 0;
+    a.forEach(r => {
+      const ts = Math.round(toYahoo_(r[0] * 60000 + 60000) / 1000);   // Yahoo 標的是分鐘結束
+      if (fixYahoo_(ts * 1000 - 60000) + 60000 > Date.now()) return;     // 還沒走完的不用
+      const i = idx[ts];
+      if (i != null) { q.open[i] = r[1]; q.high[i] = r[2]; q.low[i] = r[3]; q.close[i] = r[4]; }
+      else if (!d.timestamp.length || ts > d.timestamp[d.timestamp.length - 1]) {
+        d.timestamp.push(ts); q.open.push(r[1]); q.high.push(r[2]); q.low.push(r[3]); q.close.push(r[4]); if (q.volume) q.volume.push(0); idx[ts] = d.timestamp.length - 1; added++;
+      }
+    });
+    d.src = added ? 'tv+' : 'tv';
+  } catch (err) { console.warn('合併 TV 行情失敗：' + err); }
+  return d;
 }
 
 function chartData_(symbol, doneOnly) {
@@ -144,8 +189,10 @@ function monitor() {
   try {
     try { postDrain_(); } catch (err) { console.warn('快訊佇列處理失敗：' + err); }
     if (!inSession_()) return;
-    const d = chartData_('WTM&', true);
-    if (d.error) return;
+    let d = chartData_('WTM&', true);
+    if (d.error) d = { timestamp: [], indicators: { quote: [{ open: [], high: [], low: [], close: [], volume: [] }] } };   // Yahoo 掛了還有 TV
+    d = mergeTv_(d);
+    if (!d.timestamp.length) return;
     const props = PropertiesService.getScriptProperties();
     try { remindTick_(props); } catch (err) { console.warn('重複提醒失敗：' + err); }
     try { paperTick_(d); } catch (err) { console.warn('模擬交易更新失敗：' + err); }
@@ -1323,7 +1370,7 @@ function paperView_() {
   const rows = k ? sh.getRange(n - k + 1, 1, k, 7).getValues() : [];
   const P = PropertiesService.getScriptProperties(), lp = JSON.parse(P.getProperty('lastPx') || 'null'), zs = JSON.parse(P.getProperty('zs') || '{}'), ce = JSON.parse(P.getProperty('ce') || '{}');
   const px = lp ? lp.c : paperLastPx_();
-  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(),
+  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(), tvLast: Number(P.getProperty('tvLast') || 0) || null,
     status: paperStatus_(st.books || {}, px), events: JSON.parse(P.getProperty('atev') || '[]'),
     market: { zs: zs.dir || 0, ce: ce.dir || 0, er: zs.bars && zs.bars.length > 24 ? effRatio_(zs.bars.map(x => x.c)) : null, slopeEr: SLOPE_ER },
     trades: rows.map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), book: r[1], act: r[2], side: r[3], px: r[4], pnl: r[5] === '' ? null : Number(r[5]), note: r[6] })) };
