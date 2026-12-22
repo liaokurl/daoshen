@@ -11,6 +11,7 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.action === 'chart') return chart_(p.symbol || 'WTX&');
   if (p.action === 'paper') return json_(paperView_());
+  if (p.action === 'tvbars') return json_({ bars: JSON.parse(PropertiesService.getScriptProperties().getProperty('tvbars') || '[]').slice(-15), tvLast: Number(PropertiesService.getScriptProperties().getProperty('tvLast') || 0) });
   if (p.action === 'nlog') return json_(nlogView_(Math.min(100, Number(p.limit) || 40)));
   if (p.action === 'review') return json_(reviewStats_(Number(p.days) || 28));
   if (p.action === 'reviewsend' && p.key === KEY) { weeklyReview_(); return json_({ ok: true }); }
