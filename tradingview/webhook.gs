@@ -11,7 +11,7 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.action === 'chart') return chart_(p.symbol || 'WTX&');
   if (p.action === 'paper') return json_(paperView_());
-  if (p.action === 'tvbars') return json_({ bars: JSON.parse(PropertiesService.getScriptProperties().getProperty('tvbars') || '[]').slice(-15), tvLast: Number(PropertiesService.getScriptProperties().getProperty('tvLast') || 0) });
+  if (p.action === 'tvbars') return json_({ bars: JSON.parse(PropertiesService.getScriptProperties().getProperty('tvbars') || '[]').slice(-15), tvLast: Number(PropertiesService.getScriptProperties().getProperty('tvLast') || 0), tvBad: Number(PropertiesService.getScriptProperties().getProperty('tvBad') || 0) });
   if (p.action === 'nlog') return json_(nlogView_(Math.min(100, Number(p.limit) || 40)));
   if (p.action === 'review') return json_(reviewStats_(Number(p.days) || 28));
   if (p.action === 'reviewsend' && p.key === KEY) { weeklyReview_(); return json_({ ok: true }); }
@@ -68,7 +68,10 @@ function tvBarPost_(body) {
   const x = String(body).split('|').map(v => Number(String(v).replace(/,/g, '').trim()));
   const t = x[1], o = x[2], h = x[3], l = x[4], c = x[5];
   if (!(t > 1e12) || ![o, h, l, c].every(v => isFinite(v) && v > 0)) return;
-  const P = PropertiesService.getScriptProperties(), a = JSON.parse(P.getProperty('tvbars') || '[]');
+  const P = PropertiesService.getScriptProperties();
+  // 12/22：微台一跳 1 點，出現小數＝圖表是平均K（Heikin Ashi）之類的換算值，不是真實價格 → 整批不用
+  if (![o, h, l, c].every(v => Math.abs(v - Math.round(v)) < 1e-6)) { P.setProperty('tvBad', String(Date.now())); P.deleteProperty('tvbars'); P.deleteProperty('tvLast'); return; }
+  const a = JSON.parse(P.getProperty('tvbars') || '[]');
   const m = Math.round(t / 60000), i = a.findIndex(r => r[0] === m), row = [m, o, h, l, c];
   if (i >= 0) a[i] = row; else a.push(row);
   a.sort((p, q) => p[0] - q[0]);

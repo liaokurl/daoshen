@@ -1,8 +1,10 @@
 //@version=5
-// 刀神行情推送：每根 K 棒收盤，把開高低收用 Webhook 傳給刀神監控（Apps Script），取代延遲的 Yahoo。
+// 刀神行情推送：每根 K 棒收盤，把「真實」開高低收用 Webhook 傳給刀神監控（不管圖表是不是平均K）。
 // 用法：TMF1! 開 1 分K 圖 → 加這支指標 → 建快訊：條件選「刀神行情推送」的「任何 alert() 函數呼叫」，
 //      Webhook 網址填跟傑哥快訊同一個（Apps Script 網址?key=密碼），到期選「無期限」。
 indicator("刀神行情推送", overlay = true)
+real = ticker.new(syminfo.prefix, syminfo.ticker, session.extended)
+[o, h, l, c] = request.security(real, timeframe.period, [open, high, low, close], lookahead = barmerge.lookahead_off)
 if barstate.isconfirmed
-    alert("刀神行情|" + str.tostring(time) + "|" + str.tostring(open) + "|" + str.tostring(high) + "|" + str.tostring(low) + "|" + str.tostring(close), alert.freq_once_per_bar_close)
+    alert("刀神行情|" + str.tostring(time) + "|" + str.tostring(o) + "|" + str.tostring(h) + "|" + str.tostring(l) + "|" + str.tostring(c), alert.freq_once_per_bar_close)
 plot(na)
