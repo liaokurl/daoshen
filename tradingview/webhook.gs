@@ -108,6 +108,27 @@ function mergeTv_(d) {
   return d;
 }
 
+// 12/22：TradingView 會員的快訊最長只能設 1 個月，「刀神行情推送」到期前 3 天發 Telegram 提醒延長（09:00～21:00 發，一個週期一次）。
+// 過了到期日還有資料進來＝使用者已延長 → 自動排下一次；用最早可能的延長日（到期前 3 天）起算，寧可早提醒。
+const TV_EXP_FIRST = Date.UTC(2027, 0, 21, 7, 36), TV_EXP_DAYS = 30, TV_EXP_WARN = 3, DAY_ = 86400000;   // 12/22 15:36 建立＋30 天
+function tvExpiry_(now) {
+  const P = PropertiesService.getScriptProperties();
+  let st = JSON.parse(P.getProperty('tvExp') || 'null') || { exp: TV_EXP_FIRST, sent: false };
+  if (now > st.exp && Number(P.getProperty('tvLast') || 0) > st.exp + 3600000) {
+    const next = st.exp - TV_EXP_WARN * DAY_ + TV_EXP_DAYS * DAY_;
+    st = { exp: next > now + 10 * DAY_ ? next : now + TV_EXP_DAYS * DAY_, sent: false };
+    P.setProperty('tvExp', JSON.stringify(st));
+  }
+  const hr = new Date(now + 8 * 3600000).getUTCHours();
+  if (st.sent || now < st.exp - TV_EXP_WARN * DAY_ || now > st.exp || hr < 9 || hr >= 21) return;
+  const title = '⏰ TradingView 快訊快到期了', day = Utilities.formatDate(new Date(st.exp), 'Asia/Taipei', 'MM/dd');
+  const msg = '「刀神行情推送」約 ' + day + ' 到期，請延長 1 個月。\nTradingView → 快訊清單 → 刀神行情推送 → 編輯 → 到期日往後延 → 儲存\n沒延的話，刀神會改用 Yahoo 報價，比較慢。';
+  const res = telegram_(title, msg);
+  if (!res || res.getResponseCode() !== 200) { console.warn('到期提醒沒送出，下一分鐘再試'); return; }
+  st.sent = true; P.setProperty('tvExp', JSON.stringify(st));
+  nlog_(title, msg, true);
+}
+
 function chartData_(symbol, doneOnly) {
   if (!SYMBOLS[symbol]) return { error: 'symbol not allowed' };
   const url = 'https://tw.stock.yahoo.com/_td-stock/api/resource/StockServices.chart;symbol=' + encodeURIComponent(symbol) + '?bkt=&device=desktop&ecma=modern&feature=ecmaModern';
@@ -193,6 +214,7 @@ function monitor() {
   if (!lock.tryLock(5000)) return;
   try {
     try { postDrain_(); } catch (err) { console.warn('快訊佇列處理失敗：' + err); }
+    try { tvExpiry_(Date.now()); } catch (err) { console.warn('TV 快訊到期提醒失敗：' + err); }   // 放在盤中判斷前面，假日也會提醒
     if (!inSession_()) return;
     let d = chartData_('WTM&', true);
     if (d.error) d = { timestamp: [], indicators: { quote: [{ open: [], high: [], low: [], close: [], volume: [] }] } };   // Yahoo 掛了還有 TV
@@ -717,7 +739,7 @@ function telegram_(title, message) {
   const chat = tgChatId_();
   if (!chat) { console.warn('還沒拿到 Telegram 聊天室：請先對機器人傳一句話'); return; }
   const text = '<b>' + esc_(title) + '</b>\n' + esc_(message) + '\n<a href="' + APP_URL + '">打開 App</a>\n<i>僅供參考，非投資建議</i>';
-  UrlFetchApp.fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
+  return UrlFetchApp.fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true,
     payload: JSON.stringify({ chat_id: chat, text: text, parse_mode: 'HTML', disable_web_page_preview: true }),
   });

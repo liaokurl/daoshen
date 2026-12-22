@@ -218,3 +218,8 @@
 - 使用者有 TradingView 即時台指期資料。指標 `tradingview/刀神行情推送.pine`（TMF1! 1 分K）每根收盤 alert「刀神行情|開盤時間ms|開|高|低|收」→ doPost 佇列 → postHandle_ → `tvBarPost_` 存 `tvbars`（最近 150 根，分鐘數為 key）與 `tvLast`。
 - monitor：`mergeTv_(chartData_)` 把 TV 的 1 分K 蓋在 Yahoo 上（同分鐘以 TV 為準、Yahoo 沒有的補在後面；時間用 `toYahoo_` 轉成 Yahoo 的「分鐘結束＋週五夜盤 +48h」標法）。TV 超過 10 分鐘沒送就只用 Yahoo；Yahoo 掛掉時只用 TV。
 - lastPx 時間不准倒退（Yahoo 舊快取）。paperView 多回傳 tvLast。
+
+## 12/22 TradingView 快訊到期提醒
+
+- 使用者的 TradingView 會員快訊最長 1 個月，「刀神行情推送」12/22 15:36 重建（真實價格，已確認與 Yahoo 一致）。
+- `tvExpiry_`（monitor 每分鐘呼叫，假日也跑）：到期前 3 天發 Telegram 提醒一次，狀態存屬性 `tvExp`；過了到期日還有資料＝已延長，自動排下一個週期。
