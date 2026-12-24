@@ -1022,7 +1022,7 @@ function paperCard(c) {
     const pos = p ? (() => {
       const pl = px != null ? (px - p.px) * p.side : null, stop = p.best - p.side * (p.trail ?? k.trail);
       return `<div class="pos ${p.side > 0 ? "long" : "short"}"><span class="k">${p.side > 0 ? "持有多單" : "持有空單"} 1 口</span><span class="v">進場 ${fmt(p.px)}</span><span class="pl">${pl != null ? `<b class="${pl >= 0 ? "t-up" : "t-down"}">${signed(Math.round(pl))} 點</b>｜` : ""}停損 ${fmt(stop)}｜${fmtDateTime(p.t)}</span></div>`;
-    })() : `<div class="pos flat"><span class="k">空手</span><span class="pl">等${k.src === "SOP" ? " ⚡ SOP 全部符合" : " 💎 Plutus 三合一"}</span></div>`;
+    })() : `<div class="pos flat"><span class="k">空手</span><span class="pl">等${({ SOP: " ⚡ SOP 全部符合", 拉回: "追價單拉回通道邊緣", 中線: "拉回通道中線又收回" })[k.src] ?? " 💎 Plutus 三合一"}</span></div>`;
     const rows = all.filter(t => t.book === book).slice().reverse().slice(0, 6).map(t => `<div class="fr"><span>${fmtDateTime(Date.parse(t.at))}</span><span class="${t.side === "多" ? "t-up" : "t-down"}">${esc(t.act)} ${esc(t.side)}</span><b>${fmt(t.px)}${t.pnl != null ? ` <small class="${t.pnl >= 0 ? "t-up" : "t-down"}">${signed(Math.round(t.pnl))}</small>` : ""}</b></div>`).join("");
     return `<section class="card sword ${p ? (p.side > 0 ? "up" : "down") : "neutral"}">
       <h2>${esc(book)}｜${esc(k.note ?? "")}</h2>
@@ -1034,7 +1034,7 @@ function paperCard(c) {
   const names = Object.keys(cfg);
   const cmp = names.map(b => { const T = all.filter(t => t.book === b && t.pnl != null), tot = T.reduce((a, t) => a + t.pnl, 0); return `<div class="fr"><span>${esc(b)}</span><span>${T.length} 筆｜勝率 ${T.length ? Math.round(T.filter(t => t.pnl > 0).length / T.length * 100) : 0}%</span><b class="${tot >= 0 ? "t-up" : "t-down"}">${signed(Math.round(tot))} 點</b></div>`; }).join("");
   return `<section class="card"><h2>🧪 模擬單總覽</h2><div class="flips">${cmp}</div>
-    <p class="note">訊號一出現就用當下價格模擬成交 1 口微台，每筆扣 ${P.cost} 點。SOP 帳進場訊號一樣，差在出場：120、180、3×ATR（進場時最近 14 根 5 分K 平均高低差 ×3，夾在 120～600）；「斜率跟隨」只做有斜率的單，先用 180，賺 350 點後改成斜率變平或收盤破通道才出場，帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場；其他 SOP 帳在傑哥反向翻時出場；Plutus 要三角＋頂／底＋撐／阻同向、30 分鐘內到齊（💎 三合一），而且順主開關（60 分K 吊燈）才進場，反向三合一反手、移動停利 180。打到停損就自動出場並推播。沒有真的下單。</p></section>` + names.map(b => one(b, cfg[b])).join("");
+    <p class="note">訊號一出現就用當下價格模擬成交 1 口微台，每筆扣 ${P.cost} 點。SOP 帳進場訊號一樣，差在出場：120、180、3×ATR（進場時最近 14 根 5 分K 平均高低差 ×3，夾在 120～600）；「斜率跟隨」只做有斜率的單，先用 180，賺 350 點後改成斜率變平或收盤破通道才出場，帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場；其他 SOP 帳在傑哥反向翻時出場；Plutus 要三角＋頂／底＋撐／阻同向、30 分鐘內到齊（💎 三合一），而且順主開關（60 分K 吊燈）才進場，反向三合一反手、移動停利 180。「拉回上緣」「傑哥中線」是對照用的模擬帳，只記錄、不推播，真單不跟。打到停損就自動出場並推播。沒有真的下單。</p></section>` + names.map(b => one(b, cfg[b])).join("");
 }
 
 // ---------- 📊 訊號復盤：每個訊號 240 分鐘後的結果，依條件分組 ----------

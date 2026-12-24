@@ -297,6 +297,8 @@ function monitor() {
     } catch (err) { console.warn('小賓5/60 失敗：' + err); }
     ceUpdate_(d, props);
     try { paperHoldCheck_(props); } catch (err) { console.warn('抱單檢查失敗：' + err); }
+    try { paperPull_(d, props); } catch (err) { console.warn('拉回上緣失敗：' + err); }
+    try { paperMid_(props); } catch (err) { console.warn('傑哥中線失敗：' + err); }
     fiveQ.forEach(b => { try { fivePush_(props, b); } catch (err) { console.warn('五線收盤累加失敗：' + err); } });
     try { h30Update_(d, props); } catch (err) { console.warn('30 分K 更新失敗：' + err); }
     try { springMinutes_(d, props); } catch (err) { console.warn('破底翻 5／15 分失敗：' + err); }
@@ -1272,6 +1274,9 @@ const PAPER_BOOKS = {
   'SOP-ATR': { src: 'SOP', trail: 'atr', note: '傑哥 SOP｜移動停利 3×ATR' },
   // 12/18 回測 9/2～12/17 只做有斜率：固定 180 → 95 筆 +4,409；賺 350 後改跟斜率 → 95 筆 +6,063，回落同為 −809
   'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, hold: true, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本才出場）；帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場' },
+  // 12/24 兩本對照模擬帳（真單不跟）：追價被跳過後，30 分鐘內拉回通道上緣（空單下緣）才進；有斜率時拉回中線、收盤收回來才進
+  '拉回上緣': { src: '拉回', trail: 120, follow: 350, hold: true, sim: true, note: '帶狀翻向但算追價（效率 ≥ 0.2）沒做的單，30 分鐘內拉回通道邊緣才進｜移動停利 120，賺 350 點後跟斜率' },
+  '傑哥中線': { src: '中線', trail: 120, follow: 350, hold: true, sim: true, note: '帶狀與吊燈同向、效率 ≥ 0.2，5 分K 拉回通道中線又收回來才進，每段帶狀一次｜移動停利 120，賺 350 點後跟斜率' },
   'Plutus-180': { src: 'Plutus', trail: 180, note: 'Plutus 三合一＋順主開關｜移動停利 180' },
 };
 // SOP-ATR：進場當下用最近 14 根 5 分K 平均高低差 ×3 當移動停利（盤靜窄、盤亂寬），夾在 120～600 點
@@ -1283,7 +1288,13 @@ function paperAtrTrail_() {
   return Math.round(Math.min(PAPER_ATR_MAX, Math.max(PAPER_ATR_MIN, atr * PAPER_ATR_MULT)));
 }
 function paperState_() { return JSON.parse(PropertiesService.getScriptProperties().getProperty('paper') || '{"books":{},"orders":[],"seq":0}'); }
-function paperSave_(st) { st.orders = (st.orders || []).slice(-50); PropertiesService.getScriptProperties().setProperty('paper', JSON.stringify(st)); }
+/** 指令碼屬性一格最多 9KB：訂單太多就從最舊的刪，避免整本帳存不進去 */
+function paperSave_(st) {
+  st.orders = (st.orders || []).slice(-50);
+  const size = x => unescape(encodeURIComponent(x)).length;
+  let j = JSON.stringify(st); while (size(j) > 7800 && st.orders.length > 10) { st.orders.shift(); j = JSON.stringify(st); }
+  PropertiesService.getScriptProperties().setProperty('paper', j);
+}
 function paperSheet_() {
   const ss = SpreadsheetApp.getActive();
   let sh = ss.getSheetByName(PAPER_SHEET);
@@ -1298,7 +1309,7 @@ function paperLastPx_() {
 function paperClose_(st, book, px, why, at) {
   const pos = st.books[book]; if (!pos) return null;
   const pnl = (px - pos.px) * pos.side - PAPER_COST;
-  st.seq++; st.orders.push({ id: st.seq, at: at, book: book, act: 'close', side: -pos.side, qty: 1, px: px, why: why });
+  if (!(PAPER_BOOKS[book] || {}).sim) st.orders.push({ id: ++st.seq, at: at, book: book, act: 'close', side: -pos.side, qty: 1, px: px, why: why });
   paperSheet_().appendRow([new Date(at), book, '出場（' + why + '）', pos.side > 0 ? '多' : '空', px, pnl, '進場 ' + pos.px + (pos.test ? '｜測試' : '')]);
   delete st.books[book];
   if (!pos.test) evLog_({ book: book, act: 'close', side: -pos.side, px: px, why: why + '｜進場 ' + fmt_(pos.px) + '，' + (pnl >= 0 ? '+' : '') + Math.round(pnl) + ' 點' });
@@ -1322,7 +1333,7 @@ function paperOrder_(src, side, px, why, test, er) {
     const pos = st.books[book], tr = cfg[book].trail === 'atr' ? paperAtrTrail_() : cfg[book].trail;
     if (pos && pos.side === side) { if (!test) evLog_({ book: book, act: 'skip', side: side, px: px, er: er, why: why + '，但已經有同方向' + (side > 0 ? '多單' : '空單') + '（' + fmt_(pos.px) + '），不加碼' }); return; }
     if (pos) closed.push(paperClose_(st, book, px, '反向訊號反手', now));
-    st.seq++; st.orders.push({ id: st.seq, at: now, book: book, act: 'open', side: side, qty: 1, px: px, why: why, trail: tr });
+    if (!cfg[book].sim) st.orders.push({ id: ++st.seq, at: now, book: book, act: 'open', side: side, qty: 1, px: px, why: why, trail: tr });
     st.books[book] = { side: side, px: px, t: now, best: px, lastT: now, trail: tr, test: !!test, er: er };
     if (!test) evLog_({ book: book, act: 'open', side: side, px: px, er: er, why: why + '｜移動停利 ' + tr + '，初始停損 ' + fmt_(px - side * tr) });
     paperSheet_().appendRow([new Date(now), book, '進場', side > 0 ? '多' : '空', px, '', why + (test ? '｜測試' : '')]);
@@ -1332,6 +1343,9 @@ function paperOrder_(src, side, px, why, test, er) {
   if (opened.length) notify_('🧪 模擬下單｜' + src + ' ' + (side > 0 ? '做多' : '做空') + ' ' + fmt_(px), why + '\n' + opened.join('\n') + '\n（模擬交易，沒有真的下單）', 'test_tube', 3);
   paperSave_(st);
 }
+/** 群組只推真單跟的那本（標題含「斜率跟隨」），對照用的模擬帳標自己的名字，不會進群組 */
+function paperTag_(book) { return book === 'SOP-斜率跟隨' ? '斜率跟隨' : '對照模擬 ' + book; }
+function paperNotifyByBook_(rs, tail) { rs.filter(Boolean).forEach(r => paperNotifyClose_([r], paperTag_(r.book) + ' 出場' + (tail || ''))); }
 /** 傑哥帶狀翻向：SOP 帳上反方向的單出場（回測就是這樣出場） */
 function paperFlip_(dir, px) {
   const st = paperState_(); if (!st.books) return;
@@ -1341,7 +1355,7 @@ function paperFlip_(dir, px) {
   keep.forEach(b => {
     const p = st.books[b], w = p.side > 0 ? '多' : '空', s = paperStatus_({ x: p }, px).x;
     evLog_({ book: b, act: 'hold', side: p.side, px: px, why: '帶狀翻' + (dir > 0 ? '多' : '空') + '，但 60 分K 吊燈還是' + w + '，' + w + '單先抱著' });
-    notify_('🧪 斜率跟隨｜帶狀翻' + (dir > 0 ? '多' : '空') + '，' + w + '單先抱著', '60 分K 吊燈還是' + w + '，先不出場\n' + fmt_(p.px) + ' → ' + fmt_(px) + '，' + s.text, 'test_tube', 3);
+    notify_('🧪 ' + paperTag_(b) + '｜帶狀翻' + (dir > 0 ? '多' : '空') + '，' + w + '單先抱著', '60 分K 吊燈還是' + w + '，先不出場\n' + fmt_(p.px) + ' → ' + fmt_(px) + '，' + s.text, 'test_tube', 3);
   });
   const rs = Object.keys(st.books).filter(b => (PAPER_BOOKS[b] || {}).src === 'SOP' && st.books[b].side !== dir && keep.indexOf(b) < 0).map(b => paperClose_(st, b, px, '傑哥反向翻', Date.now()));
   if (rs.length) {
@@ -1351,13 +1365,63 @@ function paperFlip_(dir, px) {
     paperSave_(st);
   }
 }
+/** 某根 5 分K 收完時的通道（WMA24 高／低） */
+function bandAt_(bars, i) { const w = bars.slice(i - 23, i + 1); return i < 23 ? null : { up: wma_(w.map(x => x.h), 24), lo: wma_(w.map(x => x.l), 24) }; }
+const PULL_BARS = 6, MID_ER = 0.2;
+/** 對照帳「拉回上緣」：翻向（或吊燈剛轉、帶狀已同向）但算追價，30 分鐘內拉回通道邊緣、方向都沒變就進 */
+function paperPull_(d, props) {
+  const zs = JSON.parse(props.getProperty('zs') || '{}'), ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0, B = zs.bars || [];
+  if (B.length < 25 || !zs.dir) return;
+  const had = props.getProperty('pullP'), S = JSON.parse(had || '{}'), last = B[B.length - 1];
+  const key = zs.dir + '/' + ce, first = S.key == null;
+  if (S.key !== key) {
+    S.key = key; delete S.p;
+    const er = effRatio_(B.map(x => x.c));
+    if (!first && ce === zs.dir && er != null && er >= CHASE_ER && !(paperState_().books || {})['拉回上緣']) S.p = { side: ce, t: last.t, seen: last.t + 240000, er: er };
+  }
+  const p = S.p;
+  if (p) {
+    const q = d.indicators.quote[0], ts = d.timestamp || [];
+    for (let i = 0; i < ts.length && S.p; i++) {
+      const h = q.high[i], l = q.low[i], o = q.open[i]; if (h == null || l == null || o == null) continue;
+      const t = ts[i] * 1000 - 60000; if (t <= p.seen) continue; p.seen = t;
+      const k = Math.floor(t / 300000) * 300000, prev = B.filter(b => b.t < k), after = prev.filter(b => b.t > p.t).length;
+      if (after >= PULL_BARS) { delete S.p; break; }
+      const c = bandAt_(prev, prev.length - 1); if (!c) continue;
+      const lv = p.side > 0 ? c.up : c.lo;
+      if (p.side > 0 ? l <= lv : h >= lv) {
+        const px = Math.round(p.side > 0 ? Math.min(o, lv) : Math.max(o, lv)); delete S.p;
+        props.setProperty('pullP', JSON.stringify(S));
+        paperOrder_('拉回', p.side, px, '追價沒做，拉回通道' + (p.side > 0 ? '上緣' : '下緣') + '（原效率 ' + p.er.toFixed(2) + '）', false, p.er);
+      }
+    }
+  }
+  const now = JSON.stringify(S); if (now !== had) props.setProperty('pullP', now);
+}
+/** 對照帳「傑哥中線」：帶狀與吊燈同向、有斜率，5 分K 從外面拉回碰到中線、收盤又收回來就進；每段帶狀只做一次 */
+function paperMid_(props) {
+  const zs = JSON.parse(props.getProperty('zs') || '{}'), ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0, B = zs.bars || [], n = B.length - 1;
+  if (n < 26) return;
+  const S = JSON.parse(props.getProperty('midP') || '{}'), b = B[n], seg = (JSON.parse(props.getProperty('zsFlip') || '{}').t || 0) + '/' + zs.dir;
+  if (S.lastT === b.t) return;
+  const start = S.lastT == null; S.lastT = b.t;
+  const s = zs.dir, er = effRatio_(B.slice(0, n).map(x => x.c)), c = bandAt_(B, n - 1);
+  if (!start && s && ce === s && S.used !== seg && er != null && er >= MID_ER && c && fixYahoo_(b.t) + 300000 > Date.now() - 15 * 60000 && !(paperState_().books || {})['傑哥中線']) {
+    const m = (c.up + c.lo) / 2, pc = B[n - 1].c;
+    if (s > 0 ? (pc > m && b.l <= m && b.c >= m) : (pc < m && b.h >= m && b.c <= m)) {
+      S.used = seg; props.setProperty('midP', JSON.stringify(S));
+      paperOrder_('中線', s, b.c, '拉回通道中線 ' + fmt_(m) + ' 又收回（效率 ' + er.toFixed(2) + '）', false, er);
+    }
+  }
+  props.setProperty('midP', JSON.stringify(S));
+}
 /** 吊燈更新完再看一次：抱著的單，帶狀和吊燈都反向了就出場 */
 function paperHoldCheck_(props) {
   const st = paperState_(); if (!st.books) return;
   const zs = JSON.parse(props.getProperty('zs') || '{}'), zd = zs.dir || 0, ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0;
   const lp = JSON.parse(props.getProperty('lastPx') || 'null'), px = lp ? lp.c : paperLastPx_(); if (!px) return;
   const rs = Object.keys(st.books).filter(b => (PAPER_BOOKS[b] || {}).hold && zd === -st.books[b].side && ce === -st.books[b].side).map(b => paperClose_(st, b, px, '帶狀和 60 分K 吊燈都反向', Date.now()));
-  if (rs.length) { paperNotifyClose_(rs, '斜率跟隨 出場｜帶狀和吊燈都反向'); paperSave_(st); }
+  if (rs.length) { paperNotifyByBook_(rs, '｜帶狀和吊燈都反向'); paperSave_(st); }
 }
 /** 每分鐘：用 Yahoo 走完的 1 分K 更新最有利價，碰到移動停利就出場 */
 function paperTick_(d) {
@@ -1387,7 +1451,7 @@ function paperTick_(d) {
       if (fc && !pos.follow && (pos.best - pos.px) * pos.side >= fc) {
         pos.follow = true;
         evLog_({ book: book, act: 'follow', side: pos.side, px: pos.best, why: '賺到 ' + fc + ' 點，停用移動停利，改跟斜率出場' });
-        notify_('🧪 斜率跟隨｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '，改設保本 ' + fmt_(pos.px + pos.side * FOLLOW_BE) + '（成本+' + FOLLOW_BE + '）；之後 5 分K 斜率連續 ' + FOLLOW_FLAT_N + ' 根變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '、回到保本，或帶狀和吊燈都反向才出場\n（模擬交易）', 'test_tube', 3);
+        notify_('🧪 ' + paperTag_(book) + '｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '，改設保本 ' + fmt_(pos.px + pos.side * FOLLOW_BE) + '（成本+' + FOLLOW_BE + '）；之後 5 分K 斜率連續 ' + FOLLOW_FLAT_N + ' 根變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '、回到保本，或帶狀和吊燈都反向才出場\n（模擬交易）', 'test_tube', 3);
       }
     }
   });
@@ -1405,7 +1469,7 @@ function paperFollowBar_(c, up, lo, er) {
     if (why) rs.push(paperClose_(st, book, c, why, Date.now()));
     else changed = true;
   });
-  if (rs.length) { paperNotifyClose_(rs, '斜率跟隨 出場'); paperSave_(st); }
+  if (rs.length) { paperNotifyByBook_(rs); paperSave_(st); }
   else if (changed) paperSave_(st);
 }
 const FOLLOW_FLAT_N = 3, FOLLOW_BE = 5;
