@@ -10,7 +10,11 @@ const SYMBOLS = { 'WTX&': 1, 'WTM&': 1 };   // 只允許這兩個代號，避免
 function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.action === 'chart') return chart_(p.symbol || 'WTX&');
-  if (p.action === 'paper') return json_(paperView_());
+  if (p.action === 'paper') {
+    let pc = null; if (p.pc) { try { pc = pcBeat_(p, Date.now()); } catch (err) { console.warn('電腦回報失敗：' + err); } }
+    const v = paperView_(); if (pc) v.pcWatch = pc; return json_(v);
+  }
+  if (p.action === 'pcack') return pcAckPage_(p);
   if (p.action === 'tvbars') return json_({ bars: JSON.parse(PropertiesService.getScriptProperties().getProperty('tvbars') || '[]').slice(-15), tvLast: Number(PropertiesService.getScriptProperties().getProperty('tvLast') || 0), tvBad: Number(PropertiesService.getScriptProperties().getProperty('tvBad') || 0) });
   if (p.action === 'nlog') return json_(nlogView_(Math.min(100, Number(p.limit) || 40)));
   if (p.action === 'review') return json_(reviewStats_(Number(p.days) || 28));
@@ -215,6 +219,7 @@ function monitor() {
   try {
     try { postDrain_(); } catch (err) { console.warn('快訊佇列處理失敗：' + err); }
     try { tvExpiry_(Date.now()); } catch (err) { console.warn('TV 快訊到期提醒失敗：' + err); }   // 放在盤中判斷前面，假日也會提醒
+    try { pcWatch_(Date.now()); } catch (err) { console.warn('電腦失聯檢查失敗：' + err); }   // 放在抓行情前面，Yahoo 掛掉也照樣檢查
     if (!inSession_()) return;
     let d = chartData_('WTM&', true);
     if (d.error) d = { timestamp: [], indicators: { quote: [{ open: [], high: [], low: [], close: [], volume: [] }] } };   // Yahoo 掛了還有 TV
@@ -1546,4 +1551,91 @@ function weeklyReview_() {
     '\n\n【近 4 週最值得做（至少 5 筆）】\n' + (best.map(line).join('\n') || '資料還不夠') +
     '\n\n【近 4 週最不值得做】\n' + (worst.map(line).join('\n') || '資料還不夠') +
     '\n\n【模擬單本週】\n' + paper, 'bar_chart', 3);
+}
+
+// ================= 電腦失聯警報（12/24）：自動下單程式每 15 秒來讀 ?action=paper 時順便回報部位，太久沒來就發私人 Telegram =================
+// 只通知、不下單。pcHb＝最後回報（只有 doGet 寫）、pcAl＝警報狀態（只有 monitor 寫）、pcAck＝使用者按過「我已處理」的代碼（只有 pcack 寫），分開存才不會互相蓋掉
+const PC_BOOK = 'SOP-斜率跟隨', PC_CHAT = '8521383399', PC_EXEC = 'https://script.google.com/macros/s/AKfycbzY6h-eIX_es-psdZHyHeEDh9zA_OKph5yCeWOrht4xy3g6lLsjb6LvKC0quTkbu9DLKw/exec';
+const PC_LOST = 180000, PC_EXIT = 120000, PC_FAST = 10, PC_SLOW = 600000;   // 3 分鐘沒來＝失聯；出場訊號後 2 分鐘沒平倉要提醒；前 10 次每分鐘一則，之後每 10 分鐘一則
+/** 收電腦回報。第一台回報的電腦會被記住，別人拿網址亂送不會蓋掉；原本那台超過一天沒來才換新的 */
+function pcBeat_(p, now) {
+  const P = PropertiesService.getScriptProperties(), id = String(p.pc || '');
+  if (!/^[a-f0-9]{32}$/.test(id)) return null;
+  const old = JSON.parse(P.getProperty('pcHb') || 'null');
+  if (old && old.id !== id && now - old.t < 86400000) return 'other';
+  const v = Math.max(-1, Math.min(1, Math.round(Number(p.v) || 0))), e = Number(p.e) || 0, dry = p.d === '1' ? 1 : 0;
+  if (old && old.id === id && old.v === v && old.e === e && old.d === dry && now - old.t < 25000) return 'ok';   // 沒變就不用每次都寫
+  P.setProperty('pcHb', JSON.stringify({ id: id, t: now, v: v, e: e, d: dry }));
+  return 'ok';
+}
+/** 交易時段，加上開盤前 15 分鐘（來得及重開電腦） */
+function pcHours_(now) {
+  if (inSession_()) return true;
+  const t = new Date(now + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
+  return wd >= 1 && wd <= 5 && ((m >= 8 * 60 + 30 && m < 8 * 60 + 45) || (m >= 14 * 60 + 45 && m < 15 * 60));
+}
+function pcSend_(title, body, ackId) {
+  const text = '<b>' + esc_(title) + '</b>\n' + esc_(body) + (ackId ? '\n\n<a href="' + PC_EXEC + '?action=pcack&amp;id=' + ackId + '">我已處理，停止提醒</a>' : '');
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ chat_id: PC_CHAT, text: text, parse_mode: 'HTML', disable_web_page_preview: true }),
+  });
+  return res.getResponseCode() === 200;
+}
+function pcWatch_(now) {
+  const P = PropertiesService.getScriptProperties(), hb = JSON.parse(P.getProperty('pcHb') || 'null');
+  if (!hb || !pcHours_(now)) return;
+  const st = paperState_(), pos = (st.books || {})[PC_BOOK] || null, lost = now - hb.t > PC_LOST, real = !hb.d;
+  const had = P.getProperty('pcAl'), al = JSON.parse(had || '{}');
+  const missing = real && hb.v && !pos;   // 模擬帳已出場、電腦還回報有部位
+  if (missing) al.exitSeen = al.exitSeen || now; else delete al.exitSeen;
+  let kind = null;
+  if (missing && now - al.exitSeen >= PC_EXIT) kind = 'exit';
+  else if (lost && real && hb.v) kind = 'pos';
+  else if (lost && real && pos && Math.abs(hb.t - pos.t) < 60000) kind = 'maybe';   // 剛出進場訊號就斷線，可能已經下單但來不及回報
+  else if (lost) kind = 'flat';
+  const save = () => { const t = JSON.stringify(al); if (t === '{}') { if (had) P.deleteProperty('pcAl'); } else if (t !== had) P.setProperty('pcAl', t); };
+  if (!kind) {
+    if (al.kind) {
+      const side0 = hb.v > 0 ? '多單 1 口' : hb.v < 0 ? '空單 1 口' : '空手';
+      const title = al.kind === 'exit' ? '✅ 電腦已回報平倉' : '✅ 電腦恢復連線', body = '自動下單程式目前回報：' + side0 + (al.kind === 'flat' ? '' : '\n請用手機確認一次券商實際部位。');
+      if (!pcSend_(title, body)) { save(); return; }
+      nlog_(title, '', true); delete al.kind; delete al.n; delete al.last; delete al.ack;
+    }
+    save(); return;
+  }
+  const urgent = kind !== 'flat';
+  if (al.kind !== kind) {
+    const wasUrgent = al.kind && al.kind !== 'flat';
+    al.kind = kind; al.n = 0; al.last = 0;
+    if (!urgent) delete al.ack; else if (!wasUrgent || !al.ack) al.ack = Utilities.getUuid().replace(/-/g, '');   // 有部位的警報互相轉換時沿用同一個代碼，按過就不再吵
+  }
+  const acked = urgent && P.getProperty('pcAck') === al.ack;
+  const due = urgent ? now - al.last >= (al.n < PC_FAST ? 50000 : PC_SLOW - 10000) : al.n === 0;
+  if (acked || !due) { save(); return; }
+  const min = Math.floor((now - hb.t) / 60000), at = Utilities.formatDate(new Date(hb.t), 'Asia/Taipei', 'HH:mm');
+  const side = hb.v || (pos ? pos.side : 0), name = side > 0 ? '多單' : '空單', undo = side > 0 ? '賣出' : '買進';
+  const lp = JSON.parse(P.getProperty('lastPx') || 'null'), pxTxt = lp ? '\n刀神最新價 ' + fmt_(lp.c) : '';
+  const info = pos ? (paperStatus_({ x: Object.assign({}, pos) }, null).x) : null;
+  const seen = lost ? '電腦最後回報 ' + at + '（' + min + ' 分鐘前）' : '電腦還在線上，但沒有回報平倉';
+  let title, body;
+  if (kind === 'exit') {
+    title = '🚨 該平倉了，電腦沒有平掉'; body = name + ' 1 口' + (hb.e ? '，進場 ' + fmt_(hb.e) : '') + pxTxt + '\n出場訊號已經發出。' + seen + '。\n👉 打開手機期貨 App 先看部位，還在的話請' + undo + ' 1 口平倉。';
+  } else if (kind === 'flat') {
+    title = '⚠️ 電腦失聯（目前空手）'; body = seen + '。\n恢復之前，有訊號也不會自動下單。請看電腦是不是關機、睡眠、斷網，或自動下單程式沒開。\n空手只通知這一次。';
+  } else {
+    title = kind === 'pos' ? '🚨 電腦失聯，手上還有' + name + ' 1 口' : '🚨 電腦失聯，可能剛進了' + name + ' 1 口';
+    body = seen + '。' + '\n進場 ' + fmt_(hb.e || pos.px) + pxTxt + (info ? '\n' + (info.stop != null ? '停損 ' + fmt_(info.stop) + '（移動停利）' : info.text) : '') + '\n⚠️ 恢復之前，停損不會自動執行。\n👉 打開手機期貨 App 確認部位，再決定要平倉（' + undo + ' 1 口）還是趕快恢復電腦。';
+  }
+  if (!pcSend_(title, body, urgent ? al.ack : null)) { console.warn('失聯警報沒送出，下一分鐘再試'); save(); return; }
+  if (al.n === 0) nlog_(title, '', true);
+  al.n += 1; al.last = now; save();
+}
+/** 「我已處理」頁：要再按一次才算，避免連結被預覽就自動關掉警報 */
+function pcAckPage_(p) {
+  const P = PropertiesService.getScriptProperties(), al = JSON.parse(P.getProperty('pcAl') || '{}'), id = String(p.id || '');
+  const page = b => HtmlService.createHtmlOutput('<div style="font:20px/1.7 sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">' + b + '</div>').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  if (!al.ack || id !== al.ack) return page('這個警報已經結束，不用再處理。');
+  if (p.ok === '1') { P.setProperty('pcAck', id); return page('<b>已停止這次提醒。</b><br>電腦恢復連線時會再通知你。'); }
+  return page('<b>要停止這次的失聯提醒嗎？</b><br>請先確認部位已經處理好。<br><br><a target="_top" style="display:inline-block;padding:.8rem 1.4rem;background:#b3261e;color:#fff;border-radius:.5rem;text-decoration:none" href="' + PC_EXEC + '?action=pcack&amp;ok=1&amp;id=' + id + '">已處理，停止提醒</a>');
 }
