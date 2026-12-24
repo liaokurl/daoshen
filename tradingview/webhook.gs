@@ -296,6 +296,7 @@ function monitor() {
       xbTick_(props, fresh.map(b => ({ t: fixYahoo_(b.t), c: b.c })), bars.map(b => ({ t: fixYahoo_(b.t), c: b.c })), lastC);   // 週五夜盤 Yahoo 時間要先拉回
     } catch (err) { console.warn('小賓5/60 失敗：' + err); }
     ceUpdate_(d, props);
+    try { paperHoldCheck_(props); } catch (err) { console.warn('抱單檢查失敗：' + err); }
     fiveQ.forEach(b => { try { fivePush_(props, b); } catch (err) { console.warn('五線收盤累加失敗：' + err); } });
     try { h30Update_(d, props); } catch (err) { console.warn('30 分K 更新失敗：' + err); }
     try { springMinutes_(d, props); } catch (err) { console.warn('破底翻 5／15 分失敗：' + err); }
@@ -1260,6 +1261,7 @@ function testPlutus() {
 
 // ================= 模擬交易（紙上下單）：訊號 → 下單佇列 → 模擬成交 → Telegram＋App =================
 // 每本帳 1 口微台、每筆扣 PAPER_COST 點：
+//   SOP-斜率跟隨（真單跟這本）：12/24 起帶狀反翻但吊燈同方向就先抱著，兩個都反向才出場
 //   SOP-120／SOP-180／SOP-ATR：⚡ SOP 全部符合就進場；移動停利 120／180／3×ATR，或傑哥帶狀反向翻就出場（跟回測同規則）
 //   Plutus-180：💎 三合一＋順主開關才進場；移動停利 180，或反向三合一反手
 // 之後接真單：電腦上的下單程式讀 orders（doGet action=paper），照單送到券商；模擬照常記錄當對照。
@@ -1269,7 +1271,7 @@ const PAPER_BOOKS = {
   'SOP-180': { src: 'SOP', trail: 180, note: '傑哥 SOP｜移動停利 180' },
   'SOP-ATR': { src: 'SOP', trail: 'atr', note: '傑哥 SOP｜移動停利 3×ATR' },
   // 12/18 回測 9/2～12/17 只做有斜率：固定 180 → 95 筆 +4,409；賺 350 後改跟斜率 → 95 筆 +6,063，回落同為 −809
-  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本或反向翻才出場）' },
+  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, hold: true, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本才出場）；帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場' },
   'Plutus-180': { src: 'Plutus', trail: 180, note: 'Plutus 三合一＋順主開關｜移動停利 180' },
 };
 // SOP-ATR：進場當下用最近 14 根 5 分K 平均高低差 ×3 當移動停利（盤靜窄、盤亂寬），夾在 120～600 點
@@ -1333,13 +1335,29 @@ function paperOrder_(src, side, px, why, test, er) {
 /** 傑哥帶狀翻向：SOP 帳上反方向的單出場（回測就是這樣出場） */
 function paperFlip_(dir, px) {
   const st = paperState_(); if (!st.books) return;
-  const rs = Object.keys(st.books).filter(b => (PAPER_BOOKS[b] || {}).src === 'SOP' && st.books[b].side !== dir).map(b => paperClose_(st, b, px, '傑哥反向翻', Date.now()));
+  // 12/24 使用者決定：斜率跟隨帳（hold）遇到帶狀反翻，60 分K 吊燈還同方向就先抱著（停損照舊碰到 180 就出）；兩個都反向才出場
+  const ce = JSON.parse(PropertiesService.getScriptProperties().getProperty('ce') || '{}').dir || 0;
+  const keep = Object.keys(st.books).filter(b => (PAPER_BOOKS[b] || {}).hold && st.books[b].side !== dir && ce === st.books[b].side);
+  keep.forEach(b => {
+    const p = st.books[b], w = p.side > 0 ? '多' : '空', s = paperStatus_({ x: p }, px).x;
+    evLog_({ book: b, act: 'hold', side: p.side, px: px, why: '帶狀翻' + (dir > 0 ? '多' : '空') + '，但 60 分K 吊燈還是' + w + '，' + w + '單先抱著' });
+    notify_('🧪 斜率跟隨｜帶狀翻' + (dir > 0 ? '多' : '空') + '，' + w + '單先抱著', '60 分K 吊燈還是' + w + '，先不出場\n' + fmt_(p.px) + ' → ' + fmt_(px) + '，' + s.text, 'test_tube', 3);
+  });
+  const rs = Object.keys(st.books).filter(b => (PAPER_BOOKS[b] || {}).src === 'SOP' && st.books[b].side !== dir && keep.indexOf(b) < 0).map(b => paperClose_(st, b, px, '傑哥反向翻', Date.now()));
   if (rs.length) {
     const fw = rs.filter(x => x && x.book && PAPER_BOOKS[x.book] && PAPER_BOOKS[x.book].follow), other = rs.filter(x => fw.indexOf(x) < 0);
     paperNotifyClose_(other, '模擬出場｜傑哥翻' + (dir > 0 ? '多' : '空'));
     paperNotifyClose_(fw, '斜率跟隨 出場｜傑哥反向翻' + (dir > 0 ? '多' : '空'));
     paperSave_(st);
   }
+}
+/** 吊燈更新完再看一次：抱著的單，帶狀和吊燈都反向了就出場 */
+function paperHoldCheck_(props) {
+  const st = paperState_(); if (!st.books) return;
+  const zs = JSON.parse(props.getProperty('zs') || '{}'), zd = zs.dir || 0, ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0;
+  const lp = JSON.parse(props.getProperty('lastPx') || 'null'), px = lp ? lp.c : paperLastPx_(); if (!px) return;
+  const rs = Object.keys(st.books).filter(b => (PAPER_BOOKS[b] || {}).hold && zd === -st.books[b].side && ce === -st.books[b].side).map(b => paperClose_(st, b, px, '帶狀和 60 分K 吊燈都反向', Date.now()));
+  if (rs.length) { paperNotifyClose_(rs, '斜率跟隨 出場｜帶狀和吊燈都反向'); paperSave_(st); }
 }
 /** 每分鐘：用 Yahoo 走完的 1 分K 更新最有利價，碰到移動停利就出場 */
 function paperTick_(d) {
@@ -1369,7 +1387,7 @@ function paperTick_(d) {
       if (fc && !pos.follow && (pos.best - pos.px) * pos.side >= fc) {
         pos.follow = true;
         evLog_({ book: book, act: 'follow', side: pos.side, px: pos.best, why: '賺到 ' + fc + ' 點，停用移動停利，改跟斜率出場' });
-        notify_('🧪 斜率跟隨｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '，改設保本 ' + fmt_(pos.px + pos.side * FOLLOW_BE) + '（成本+' + FOLLOW_BE + '）；之後 5 分K 斜率連續 ' + FOLLOW_FLAT_N + ' 根變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '、回到保本或傑哥反向翻才出場\n（模擬交易）', 'test_tube', 3);
+        notify_('🧪 斜率跟隨｜賺 ' + fc + ' 點，改跟斜率', (pos.side > 0 ? '多單 ' : '空單 ') + fmt_(pos.px) + '，目前最有利 ' + fmt_(pos.best) + '\n不再用移動停利 ' + tr + '，改設保本 ' + fmt_(pos.px + pos.side * FOLLOW_BE) + '（成本+' + FOLLOW_BE + '）；之後 5 分K 斜率連續 ' + FOLLOW_FLAT_N + ' 根變平、收盤' + (pos.side > 0 ? '跌破下軌' : '站上上軌') + '、回到保本，或帶狀和吊燈都反向才出場\n（模擬交易）', 'test_tube', 3);
       }
     }
   });
@@ -1407,7 +1425,7 @@ function paperStatus_(books, px) {
     const p = books[b], tr = p.trail || PAPER_TRAIL, fc = (PAPER_BOOKS[b] || {}).follow;
     const pnl = px != null ? Math.round((px - p.px) * p.side) : null, stop = p.best - p.side * tr;
     o[b] = { side: p.side, entry: p.px, best: p.best, pnl: pnl, mode: p.follow ? 'follow' : 'trail', stop: p.follow ? null : stop,
-      text: p.follow ? '跟斜率中：保本 ' + fmt_(p.px + p.side * FOLLOW_BE) + '｜斜率連續 ' + FOLLOW_FLAT_N + ' 根變平（效率 < ' + SLOPE_ER + '）、收盤' + (p.side > 0 ? '跌破下軌' : '站上上軌') + '或傑哥反向翻才出場'
+      text: p.follow ? '跟斜率中：保本 ' + fmt_(p.px + p.side * FOLLOW_BE) + '｜斜率連續 ' + FOLLOW_FLAT_N + ' 根變平（效率 < ' + SLOPE_ER + '）、收盤' + (p.side > 0 ? '跌破下軌' : '站上上軌') + '，或帶狀和吊燈都反向才出場'
                      : '移動停利 ' + tr + '：停損 ' + fmt_(Math.round(stop)) + (fc ? '｜再賺到 ' + fc + ' 點（' + fmt_(p.px + p.side * fc) + '）改跟斜率' : '') };
   });
   return o;
@@ -1574,6 +1592,11 @@ function pcHours_(now) {
   const t = new Date(now + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
   return wd >= 1 && wd <= 5 && ((m >= 8 * 60 + 30 && m < 8 * 60 + 45) || (m >= 14 * 60 + 45 && m < 15 * 60));
 }
+/** 能送單、而且開盤已滿 4 分鐘：電腦會在開盤有報價後自己平，太早催會誤導 */
+function pcTrade_(now) {
+  const t = new Date(now + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
+  return (wd >= 1 && wd <= 5 && m >= 8 * 60 + 49 && m < 13 * 60 + 45) || (wd >= 1 && wd <= 5 && m >= 15 * 60 + 4) || (wd >= 2 && wd <= 6 && m < 5 * 60);
+}
 function pcSend_(title, body, ackId) {
   const text = '<b>' + esc_(title) + '</b>\n' + esc_(body) + (ackId ? '\n\n<a href="' + PC_EXEC + '?action=pcack&amp;id=' + ackId + '">我已處理，停止提醒</a>' : '');
   const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + TG_TOKEN + '/sendMessage', {
@@ -1588,13 +1611,15 @@ function pcWatch_(now) {
   const st = paperState_(), pos = (st.books || {})[PC_BOOK] || null, lost = now - hb.t > PC_LOST, real = !hb.d;
   const had = P.getProperty('pcAl'), al = JSON.parse(had || '{}');
   const missing = real && hb.v && !pos;   // 模擬帳已出場、電腦還回報有部位
-  if (missing) al.exitSeen = al.exitSeen || now; else delete al.exitSeen;
+  const trade = pcTrade_(now);
+  if (missing && trade) al.exitSeen = al.exitSeen || now; else delete al.exitSeen;
   let kind = null;
   if (missing && now - al.exitSeen >= PC_EXIT) kind = 'exit';
   else if (lost && real && hb.v) kind = 'pos';
   else if (lost && real && pos && Math.abs(hb.t - pos.t) < 60000) kind = 'maybe';   // 剛出進場訊號就斷線，可能已經下單但來不及回報
   else if (lost) kind = 'flat';
   const save = () => { const t = JSON.stringify(al); if (t === '{}') { if (had) P.deleteProperty('pcAl'); } else if (t !== had) P.setProperty('pcAl', t); };
+  if (!kind && missing && al.kind) { save(); return; }   // 還沒平掉，只是休市或剛開盤：不要誤報「已平倉」
   if (!kind) {
     if (al.kind) {
       const side0 = hb.v > 0 ? '多單 1 口' : hb.v < 0 ? '空單 1 口' : '空手';
