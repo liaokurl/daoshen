@@ -1273,8 +1273,8 @@ const PAPER_BOOKS = {
   'SOP-180': { src: 'SOP', trail: 180, note: '傑哥 SOP｜移動停利 180' },
   'SOP-ATR': { src: 'SOP', trail: 'atr', note: '傑哥 SOP｜移動停利 3×ATR' },
   // 12/18 回測 9/2～12/17 只做有斜率：固定 180 → 95 筆 +4,409；賺 350 後改跟斜率 → 95 筆 +6,063，回落同為 −809
-  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, hold: true, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本才出場）；帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場' },
-  // 12/24 兩本對照模擬帳（真單不跟）：追價被跳過後，30 分鐘內拉回通道上緣（空單下緣）才進；有斜率時拉回中線、收盤收回來才進
+  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, hold: true, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本才出場）；帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場｜追價（效率 ≥ 0.2）先不做，30 分鐘內拉回通道上緣（空單下緣）才進，這種單移動停利 120' },
+  // 12/24 兩本對照模擬帳（拉回上緣 12/25 起真單帳也做，這本留著單獨看成績）：追價被跳過後，30 分鐘內拉回通道上緣（空單下緣）才進；有斜率時拉回中線、收盤收回來才進
   '拉回上緣': { src: '拉回', trail: 120, follow: 350, hold: true, sim: true, note: '帶狀翻向但算追價（效率 ≥ 0.2）沒做的單，30 分鐘內拉回通道邊緣才進｜移動停利 120，賺 350 點後跟斜率' },
   '傑哥中線': { src: '中線', trail: 120, follow: 350, hold: true, sim: true, note: '帶狀與吊燈同向、效率 ≥ 0.2，5 分K 拉回通道中線又收回來才進，每段帶狀一次｜移動停利 120，賺 350 點後跟斜率' },
   'Plutus-180': { src: 'Plutus', trail: 180, note: 'Plutus 三合一＋順主開關｜移動停利 180' },
@@ -1367,7 +1367,7 @@ function paperFlip_(dir, px) {
 }
 /** 某根 5 分K 收完時的通道（WMA24 高／低） */
 function bandAt_(bars, i) { const w = bars.slice(i - 23, i + 1); return i < 23 ? null : { up: wma_(w.map(x => x.h), 24), lo: wma_(w.map(x => x.l), 24) }; }
-const PULL_BARS = 6, MID_ER = 0.2;
+const PULL_BARS = 6, MID_ER = 0.2, PULL_REAL = 'SOP-斜率跟隨', PULL_TRAIL = 120, PULL_REAL_ON = true;   // 12/25 使用者決定真單也做拉回上緣；要停用把 PULL_REAL_ON 改 false
 /** 對照帳「拉回上緣」：翻向（或吊燈剛轉、帶狀已同向）但算追價，30 分鐘內拉回通道邊緣、方向都沒變就進 */
 function paperPull_(d, props) {
   const zs = JSON.parse(props.getProperty('zs') || '{}'), ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0, B = zs.bars || [];
@@ -1377,7 +1377,11 @@ function paperPull_(d, props) {
   if (S.key !== key) {
     S.key = key; delete S.p;
     const er = effRatio_(B.map(x => x.c));
-    if (!first && ce === zs.dir && er != null && er >= CHASE_ER && !(paperState_().books || {})['拉回上緣']) S.p = { side: ce, t: last.t, seen: last.t + 240000, er: er };
+    const bk = paperState_().books || {}, sim = !bk['拉回上緣'], real = PULL_REAL_ON && !bk[PULL_REAL];
+    if (!first && ce === zs.dir && er != null && er >= CHASE_ER && (sim || real)) {
+      S.p = { side: ce, t: last.t, seen: last.t + 240000, er: er, sim: sim, real: real };
+      if (real) evLog_({ book: PULL_REAL, act: 'wait', side: ce, px: last.c, er: er, why: '追價先不做，30 分鐘內拉回通道' + (ce > 0 ? '上緣' : '下緣') + '才進' });
+    }
   }
   const p = S.p;
   if (p) {
@@ -1392,11 +1396,26 @@ function paperPull_(d, props) {
       if (p.side > 0 ? l <= lv : h >= lv) {
         const px = Math.round(p.side > 0 ? Math.min(o, lv) : Math.max(o, lv)); delete S.p;
         props.setProperty('pullP', JSON.stringify(S));
-        paperOrder_('拉回', p.side, px, '追價沒做，拉回通道' + (p.side > 0 ? '上緣' : '下緣') + '（原效率 ' + p.er.toFixed(2) + '）', false, p.er);
+        const why = '追價沒做，拉回通道' + (p.side > 0 ? '上緣' : '下緣') + '（原效率 ' + p.er.toFixed(2) + '）';
+        if (p.sim) paperOrder_('拉回', p.side, px, why, false, p.er);
+        // 真單用市價進：以最新一分鐘收盤當成交價；碰線超過 3 分鐘才發現就不追
+        let j = ts.length - 1; while (j > i && q.close[j] == null) j--;
+        if (p.real && q.close[j] != null && (ts[j] - ts[i]) <= 180) paperPullReal_(p.side, q.close[j], why, p.er);
       }
     }
   }
   const now = JSON.stringify(S); if (now !== had) props.setProperty('pullP', now);
+}
+/** 真單帳的拉回進場：空手才進、最多 1 口，移動停利 120；電腦讀 orders 照單送出 */
+function paperPullReal_(side, px, why, er) {
+  const st = paperState_(), now = Date.now(); st.books = st.books || {}; st.orders = st.orders || [];
+  if (st.books[PULL_REAL]) return;
+  st.orders.push({ id: (st.seq = (st.seq || 0) + 1), at: now, book: PULL_REAL, act: 'open', side: side, qty: 1, px: px, why: why, trail: PULL_TRAIL });
+  st.books[PULL_REAL] = { side: side, px: px, t: now, best: px, lastT: now, trail: PULL_TRAIL, er: er };
+  paperSave_(st);   // 先存單再發通知，通知失敗也不影響下單
+  evLog_({ book: PULL_REAL, act: 'open', side: side, px: px, er: er, why: why + '｜移動停利 ' + PULL_TRAIL + '，初始停損 ' + fmt_(px - side * PULL_TRAIL) });
+  paperSheet_().appendRow([new Date(now), PULL_REAL, '進場', side > 0 ? '多' : '空', px, '', why]);
+  notify_('⚡ 斜率跟隨｜拉回進場 ' + (side > 0 ? '做多 ' : '做空 ') + fmt_(px), why + '\n帶狀和 60 分K 吊燈都是' + (side > 0 ? '多' : '空') + '\n🛡 移動停利 ' + PULL_TRAIL + '，初始停損 ' + fmt_(px - side * PULL_TRAIL) + '；賺 350 點後改跟斜率', side > 0 ? 'red_circle' : 'green_circle', 5);
 }
 /** 對照帳「傑哥中線」：帶狀與吊燈同向、有斜率，5 分K 從外面拉回碰到中線、收盤又收回來就進；每段帶狀只做一次 */
 function paperMid_(props) {

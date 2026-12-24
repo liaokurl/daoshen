@@ -1,5 +1,5 @@
 from bt_slope import *
-def run3(chase=.2,ctrail=180,pull=None,win=24,pmax=9,wash=0,ptrail=180,only=False):
+def run3(chase=.2,ctrail=180,pull=None,win=24,pmax=9,wash=0,ptrail=180,only=False,slip=0,fill='line'):
     """chase: 直接進的效率上限；超過 .2 的單用 ctrail 停損
        pull: 追價被跳過後掛單等拉回 'up'上軌 'mid'中線 'lo'下軌，win 根內有效
        wash: 剛出場 n 根內同方向再翻回，不管效率都進"""
@@ -15,8 +15,8 @@ def run3(chase=.2,ctrail=180,pull=None,win=24,pmax=9,wash=0,ptrail=180,only=Fals
             else:
                 u,d=UP[i-1],LO[i-1];lv=(u+d)/2 if pull=='mid' else (u if s>0 else d) if pull=='up' else (d if s>0 else u)
                 if (l<=lv if s>0 else h>=lv):
-                    e=min(o,lv) if s>0 else max(o,lv);pos=dict(s=s,e=e,b=e,f=False,n=0,t=t,k='拉回',tr=ptrail);pend=None;new=True
-        if pos:
+                    e=min(o,lv) if s>0 else max(o,lv);e=(c if fill=='close' else e)+s*slip;pos=dict(s=s,e=e,b=e,f=False,n=0,t=t,k='拉回',tr=ptrail);pend=None;new=2 if fill=='close' else 1
+        if pos and new!=2:
             s=pos['s'];st=pos['e']+5*s if pos['f'] else pos['b']-s*pos['tr']
             if (l<=st if s>0 else h>=st): close(i,st if new else (min(o,st) if s>0 else max(o,st)),'停損')
             elif not new:      # 進場那根不更新最高，避免偷看
