@@ -207,6 +207,7 @@ function testNotify() { notify_('測試｜戰神帶狀翻多', '微台 46,626（
 /** 台北時間是否在交易時段（含收盤後幾分鐘，讓最後一根能確認） */
 function inSession_() {
   const t = new Date(Date.now() + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
+  const ymd = t.toISOString().slice(0, 10); if ((ymd === '2026-12-25' && m > 5 * 60 + 7) || ymd === '2026-12-26') return false;   // 行憲紀念日休市（緊急停住，完整假日表接著補）
   const day = wd >= 1 && wd <= 5 && m >= 8 * 60 + 45 && m <= 13 * 60 + 52;
   const nightEve = wd >= 1 && wd <= 5 && m >= 15 * 60;
   const nightMorning = wd >= 2 && wd <= 6 && m <= 5 * 60 + 7;
