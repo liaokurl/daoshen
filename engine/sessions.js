@@ -2,6 +2,12 @@
 // 日盤 08:45–13:45；夜盤 15:00–次日 05:00，夜盤歸屬「下一個交易日」。
 import { tpeMs, addDays, weekdayOf, MIN } from "./time.js";
 
+/** 週末以外的休市日（要跟 tradingview/webhook.gs 的 HOLI 一致） */
+export const HOLIDAYS = new Set(["20260925", "20260928", "20261009", "20261026", "20261225",
+  "20270101", "20270202", "20270203", "20270204", "20270205", "20270208", "20270209", "20270210", "20270301", "20270405", "20270406",
+  "20270430", "20270609", "20270915", "20270928", "20271011", "20271025", "20271224", "20271231"]);
+export const isTradingDay = ymd => weekdayOf(ymd) % 6 !== 0 && !HOLIDAYS.has(ymd);
+
 export const SESSION = {
   D: { start: 8 * 60 + 45, length: 300, slots15: 20, label: "日盤" },
   N: { start: 15 * 60, length: 840, slots15: 56, label: "夜盤" },
@@ -51,7 +57,9 @@ export function thirdWednesday(yyyymm) {
   const first = `${yyyymm}01`;
   const wd = weekdayOf(first);
   const offset = (3 - wd + 7) % 7; // 第一個星期三
-  return addDays(first, offset + 14);
+  let d = addDays(first, offset + 14);
+  while (!isTradingDay(d)) d = addDays(d, 1); // 遇假日順延
+  return d;
 }
 
 export function nextMonth(yyyymm) {
@@ -80,7 +88,7 @@ export function nextTradingDate(ymd, calendar = []) {
   const known = calendar.find(d => d > ymd);
   if (known) return { date: known, estimated: false };
   let d = addDays(ymd, 1);
-  while (weekdayOf(d) === 0 || weekdayOf(d) === 6) d = addDays(d, 1);
+  while (!isTradingDay(d)) d = addDays(d, 1);
   return { date: d, estimated: true };
 }
 
@@ -89,27 +97,27 @@ export function prevTradingDate(ymd, calendar = []) {
   // 否則日盤官方資料還沒進來時，今晚夜盤會被誤判成前一個交易日的夜盤（11/10 夜盤被當成 11/09）
   const maxCal = calendar.reduce((m, d) => (d > m ? d : m), "");
   let w = addDays(ymd, -1);
-  while (weekdayOf(w) === 0 || weekdayOf(w) === 6) w = addDays(w, -1);
+  while (!isTradingDay(w)) w = addDays(w, -1);
   if (!maxCal || w > maxCal) return w;
   const list = calendar.filter(d => d < ymd);
   if (list.length) return list[list.length - 1];
   let d = addDays(ymd, -1);
-  while (weekdayOf(d) === 0 || weekdayOf(d) === 6) d = addDays(d, -1);
+  while (!isTradingDay(d)) d = addDays(d, -1);
   return d;
 }
 
 /** 依目前時間判斷：正在進行或下一個要開始的盤 */
 export function sessionAt(nowMs, calendar = []) {
-  const { ymd, minute, weekday } = partsOf(nowMs);
-  const isWeekday = weekday >= 1 && weekday <= 5;
+  const { ymd, minute } = partsOf(nowMs);
+  const isWeekday = isTradingDay(ymd);
   // 日盤進行中
   if (isWeekday && minute >= SESSION.D.start && minute < SESSION.D.start + SESSION.D.length) {
     return { start: ymd, type: "D", live: true };
   }
   // 夜盤（前一天晚上開始）進行中：00:00–05:00
   if (minute < 5 * 60) {
-    const prev = addDays(ymd, -1), wd = weekdayOf(prev);
-    if (wd >= 1 && wd <= 5) return { start: prev, type: "N", live: true };
+    const prev = addDays(ymd, -1);
+    if (isTradingDay(prev)) return { start: prev, type: "N", live: true };
   }
   if (isWeekday && minute >= SESSION.N.start) return { start: ymd, type: "N", live: true };
   // 休息中：找下一個盤

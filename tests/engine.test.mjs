@@ -202,3 +202,16 @@ test("回測：有隨機線對照組，且結果都有樣本數", () => {
   const sc = sessionCloseStudy([{ contract: "202611", sessions: s.summaries.map((x, i) => ({ ...x, key: sessions[i].key, front: true })), daily: s.daily }]);
   assert.ok(sc.random.n > 0);
 });
+
+test("國定假日：盤別、結算日、放假前一晚的夜盤歸屬", async () => {
+  const S = await import("../engine/sessions.js"), { yahooToRecords } = await import("../engine/yahoo.js"), { tpeMs: ms } = await import("../engine/time.js");
+  assert.equal(S.sessionAt(ms("20261225", 18 * 60)).live, false);
+  assert.deepEqual(S.sessionAt(ms("20261225", 18 * 60)), { start: "20261228", type: "D", live: false });
+  assert.equal(S.sessionAt(ms("20261225", 3 * 60)).start, "20261224");
+  assert.equal(S.nextTradingDate("20261224").date, "20261228");
+  assert.equal(S.thirdWednesday("202709"), "20270916");
+  // Yahoo 把 12/24 夜盤標成 12/27 晚上
+  const t = ms("20261227", 18 * 60) / 1000, q = { open: [1], high: [1], low: [1], close: [1], volume: [1] };
+  const r = yahooToRecords({ timestamp: [t], indicators: { quote: [q] } }, 15, ["20261223", "20261224"], "t", ms("20261225", 20 * 60));
+  assert.equal(r.recs[0].start, "20261224"); assert.equal(r.recs[0].complete, true);
+});

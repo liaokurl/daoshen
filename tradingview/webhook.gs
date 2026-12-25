@@ -82,11 +82,12 @@ function tvBarPost_(body) {
   P.setProperty('tvbars', JSON.stringify(a.slice(-TV_KEEP)));
   P.setProperty('tvLast', String(Date.now()));
 }
-/** 真實時間 → Yahoo 標的時間（週五夜盤 Yahoo 標成週日／週一，跟 fixYahoo_ 相反） */
+/** 真實時間 → Yahoo 標的時間（跟 fixYahoo_ 相反）：夜盤標成「下一個交易日的前一天 15:00 ～ 下一個交易日 05:00」 */
 function toYahoo_(ms) {
-  const t = new Date(ms + 8 * H), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
-  if ((wd === 5 && m >= 15 * 60) || (wd === 6 && m < 5 * 60 + 5)) return ms + 48 * H;
-  return ms;
+  const t = tpe_(ms), eve = t.m >= 15 * 60;
+  if (!eve && t.m >= 5 * 60 + 5) return ms;
+  const start = eve ? t.day : t.day - 86400000;          // 這個夜盤開盤那天
+  return isTd_(start) ? ms + (nextTd_(start) - 86400000 - start) : ms;
 }
 /** 把 TV 的即時 1 分K 合進 Yahoo 的資料（同一分鐘以 TV 為準，Yahoo 還沒有的補在後面） */
 function mergeTv_(d) {
@@ -204,14 +205,22 @@ function stopMonitor() {
 
 function testNotify() { notify_('測試｜戰神帶狀翻多', '微台 46,626（11:05 收）\n上軌 46,681／下軌 46,592', 'red_circle', 4); }
 
-/** 台北時間是否在交易時段（含收盤後幾分鐘，讓最後一根能確認） */
-function inSession_() {
-  const t = new Date(Date.now() + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
-  const ymd = t.toISOString().slice(0, 10); if ((ymd === '2026-12-25' && m > 5 * 60 + 7) || ymd === '2026-12-26') return false;   // 行憲紀念日休市（緊急停住，完整假日表接著補）
-  const day = wd >= 1 && wd <= 5 && m >= 8 * 60 + 45 && m <= 13 * 60 + 52;
-  const nightEve = wd >= 1 && wd <= 5 && m >= 15 * 60;
-  const nightMorning = wd >= 2 && wd <= 6 && m <= 5 * 60 + 7;
-  return day || nightEve || nightMorning;
+// ================= 休市日（12/25）：週末以外的休市日都要列在這裡，每年底照證交所公告加下一年 =================
+// 電腦的自動下單程式也讀這份（?action=paper 的 holi），颱風假臨時休市也加在這裡
+const HOLI = ['2026-09-25', '2026-09-28', '2026-10-09', '2026-10-26', '2026-12-25',
+  '2027-01-01', '2027-02-02', '2027-02-03', '2027-02-04', '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-03-01', '2027-04-05', '2027-04-06',
+  '2027-04-30', '2027-06-09', '2027-09-15', '2027-09-28', '2027-10-11', '2027-10-25', '2027-12-24', '2027-12-31'];
+/** day＝台北日期當天 00:00 的 UTC 表示（Date.UTC(年,月,日)）：是不是交易日 */
+function isTd_(day) { const w = new Date(day).getUTCDay(); return w !== 0 && w !== 6 && HOLI.indexOf(new Date(day).toISOString().slice(0, 10)) < 0; }
+function prevTd_(day) { do day -= 86400000; while (!isTd_(day)); return day; }
+function nextTd_(day) { do day += 86400000; while (!isTd_(day)); return day; }
+/** 台北日期（同上格式）與當天第幾分鐘 */
+function tpe_(ms) { const x = ms + 8 * 3600000, day = Math.floor(x / 86400000) * 86400000; return { day: day, m: Math.floor((x - day) / 60000) }; }
+
+/** 台北時間是否在交易時段（含收盤後幾分鐘，讓最後一根能確認）；國定假日不算，凌晨看的是前一天有沒有開盤 */
+function inSession_(ms) {
+  const t = tpe_(ms || Date.now()), td = isTd_(t.day);
+  return (td && t.m >= 8 * 60 + 45 && t.m <= 13 * 60 + 52) || (td && t.m >= 15 * 60) || (t.m <= 5 * 60 + 7 && isTd_(t.day - 86400000));
 }
 
 function monitor() {
@@ -221,6 +230,8 @@ function monitor() {
     try { postDrain_(); } catch (err) { console.warn('快訊佇列處理失敗：' + err); }
     try { tvExpiry_(Date.now()); } catch (err) { console.warn('TV 快訊到期提醒失敗：' + err); }   // 放在盤中判斷前面，假日也會提醒
     try { pcWatch_(Date.now()); } catch (err) { console.warn('電腦失聯檢查失敗：' + err); }   // 放在抓行情前面，Yahoo 掛掉也照樣檢查
+    try { weeklyMaybe_(); } catch (err) { console.warn('每週復盤失敗：' + err); }   // 週五休市那週也要發
+    try { holiFix_(); } catch (err) { console.warn('休市重播清理失敗：' + err); }
     if (!inSession_()) return;
     let d = chartData_('WTM&', true);
     if (d.error) d = { timestamp: [], indicators: { quote: [{ open: [], high: [], low: [], close: [], volume: [] }] } };   // Yahoo 掛了還有 TV
@@ -230,7 +241,6 @@ function monitor() {
     try { remindTick_(props); } catch (err) { console.warn('重複提醒失敗：' + err); }
     try { paperTick_(d); } catch (err) { console.warn('模擬交易更新失敗：' + err); }
     try { sigTick_(d); } catch (err) { console.warn('訊號紀錄更新失敗：' + err); }
-    try { weeklyMaybe_(); } catch (err) { console.warn('每週復盤失敗：' + err); }
     try { rollFix_(props); } catch (err) { console.warn('換月處理失敗：' + err); }
     const st = JSON.parse(props.getProperty('zs') || '{"bars":[],"dir":0,"pend":0,"cnt":0,"lastT":0}');
     // 1 分K → 5 分K（Yahoo 時間是分鐘結束）
@@ -593,11 +603,12 @@ function sessionStartOf_(ms) {
 }
 /** 60 分K 的起點（每盤從開盤起算：日盤 08:45、09:45…；夜盤 15:00、16:00…） */
 function hourKey_(ms) { const s = sessionStartOf_(ms); return s == null ? null : s + Math.floor((ms - s) / H) * H; }
-/** Yahoo 把週五夜盤標成週日、週六凌晨標成週一：拉回 2 天 */
+/** Yahoo 把夜盤標成「下一個交易日的前一天」：週五夜盤變週日、國定假日前一晚也會往後搬 → 拉回真正開盤那天（真實時間丟進來不會變） */
 function fixYahoo_(ms) {
-  const t = new Date(ms + 8 * H), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
-  if ((wd === 0 && m >= 15 * 60) || (wd === 1 && m < 5 * 60 + 5)) return ms - 48 * H;
-  return ms;
+  const t = tpe_(ms), eve = t.m >= 15 * 60;
+  if (!eve && t.m >= 5 * 60 + 5) return ms;
+  const start = eve ? t.day : t.day - 86400000;
+  return isTd_(start + 86400000) ? ms - (start - prevTd_(start + 86400000)) : ms;
 }
 
 /** 從 App 網站載入近 12 個交易日的微台 5 分K → 60 分K */
@@ -922,18 +933,17 @@ function sniperPost_(body) {
 // ================= 換月：每月第三個週三 13:45 結算後，Yahoo「近一」換成次月合約 =================
 // 存著的 5 分K／30 分K／60 分K 都還是舊合約價位，要整段平移「新−舊」價差，不然會出現假突破、假翻向。
 // 價差從 App 網站的 bundle.json 拿（GitHub 用期交所兩個合約的日盤收盤算好）。
-function tdAt_(ms) {   // 這個時間點屬於哪個交易日（夜盤算下一個交易日；不管國定假日）
-  const t = new Date(ms + 8 * H), m = t.getUTCHours() * 60 + t.getUTCMinutes();
-  let d = Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate());
-  if (m >= 15 * 60) d += 24 * H;
-  let wd = new Date(d).getUTCDay();
-  while (wd === 0 || wd === 6) { d += 24 * H; wd = new Date(d).getUTCDay(); }
+function tdAt_(ms) {   // 這個時間點屬於哪個交易日（夜盤算下一個交易日，跳過週末和國定假日）
+  const t = tpe_(ms); let d = t.day;
+  if (t.m >= 15 * 60) d += 24 * H;
+  while (!isTd_(d)) d += 24 * H;
   return d;
 }
 function ym_(d) { const x = new Date(d); return x.getUTCFullYear() * 100 + x.getUTCMonth() + 1; }
 function thirdWedOf_(ym) {
   const y = Math.floor(ym / 100), mo = ym % 100 - 1, first = Date.UTC(y, mo, 1);
-  return first + (((3 - new Date(first).getUTCDay() + 7) % 7) + 14) * 24 * H;
+  const w = first + (((3 - new Date(first).getUTCDay() + 7) % 7) + 14) * 24 * H;
+  return isTd_(w) ? w : nextTd_(w);   // 遇假日順延到下一個交易日
 }
 function frontAt_(ms) {
   const td = tdAt_(ms); let ym = ym_(td);
@@ -1520,10 +1530,10 @@ function paperView_() {
   const rows = k ? sh.getRange(n - k + 1, 1, k, 7).getValues() : [];
   const P = PropertiesService.getScriptProperties(), lp = JSON.parse(P.getProperty('lastPx') || 'null'), zs = JSON.parse(P.getProperty('zs') || '{}'), ce = JSON.parse(P.getProperty('ce') || '{}');
   const px = lp ? lp.c : paperLastPx_();
-  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(), tvLast: Number(P.getProperty('tvLast') || 0) || null,
+  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(), holi: HOLI, tvLast: Number(P.getProperty('tvLast') || 0) || null,
     status: paperStatus_(st.books || {}, px), events: JSON.parse(P.getProperty('atev') || '[]'),
     market: { zs: zs.dir || 0, ce: ce.dir || 0, er: zs.bars && zs.bars.length > 24 ? effRatio_(zs.bars.map(x => x.c)) : null, slopeEr: SLOPE_ER },
-    trades: rows.map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), book: r[1], act: r[2], side: r[3], px: r[4], pnl: r[5] === '' ? null : Number(r[5]), note: r[6] })) };
+    trades: rows.filter(r => String(r[1]).indexOf(VOID) !== 0).map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), book: r[1], act: r[2], side: r[3], px: r[4], pnl: r[5] === '' ? null : Number(r[5]), note: r[6] })) };
 }
 /** 測試：開一張測試多單、馬上平倉，確認 Telegram 和 App 都收得到（網址加 ?action=papertest&key=密碼） */
 function paperTest_() {
@@ -1613,7 +1623,7 @@ function sigTick_(d) {
 function reviewStats_(days) {
   const sh = sigSheet_(), n = sh.getLastRow(); if (n < 2) return { groups: [], n: 0, pending: JSON.parse(PropertiesService.getScriptProperties().getProperty('sigq') || '[]').length };
   const from = Date.now() - days * 24 * H;
-  const rows = sh.getRange(2, 1, n - 1, SIG_HEAD.length).getValues().filter(r => r[0] instanceof Date && r[0].getTime() >= from);
+  const rows = sh.getRange(2, 1, n - 1, SIG_HEAD.length).getValues().filter(r => r[0] instanceof Date && r[0].getTime() >= from && String(r[1]).indexOf(VOID) !== 0);
   const g = {};
   const add = (k, r) => {
     const v = Number(r[13]); if (r[13] === '' || isNaN(v)) return;
@@ -1672,14 +1682,14 @@ function pcBeat_(p, now) {
 }
 /** 交易時段，加上開盤前 15 分鐘（來得及重開電腦） */
 function pcHours_(now) {
-  if (inSession_()) return true;
-  const t = new Date(now + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
-  return wd >= 1 && wd <= 5 && ((m >= 8 * 60 + 30 && m < 8 * 60 + 45) || (m >= 14 * 60 + 45 && m < 15 * 60));
+  if (inSession_(now)) return true;
+  const t = tpe_(now);
+  return isTd_(t.day) && ((t.m >= 8 * 60 + 30 && t.m < 8 * 60 + 45) || (t.m >= 14 * 60 + 45 && t.m < 15 * 60));
 }
 /** 能送單、而且開盤已滿 4 分鐘：電腦會在開盤有報價後自己平，太早催會誤導 */
 function pcTrade_(now) {
-  const t = new Date(now + 8 * 3600000), wd = t.getUTCDay(), m = t.getUTCHours() * 60 + t.getUTCMinutes();
-  return (wd >= 1 && wd <= 5 && m >= 8 * 60 + 49 && m < 13 * 60 + 45) || (wd >= 1 && wd <= 5 && m >= 15 * 60 + 4) || (wd >= 2 && wd <= 6 && m < 5 * 60);
+  const t = tpe_(now), td = isTd_(t.day);
+  return (td && t.m >= 8 * 60 + 49 && t.m < 13 * 60 + 45) || (td && t.m >= 15 * 60 + 4) || (t.m < 5 * 60 && isTd_(t.day - 86400000));
 }
 function pcSend_(title, body, ackId) {
   const text = '<b>' + esc_(title) + '</b>\n' + esc_(body) + (ackId ? '\n\n<a href="' + PC_EXEC + '?action=pcack&amp;id=' + ackId + '">我已處理，停止提醒</a>' : '');
@@ -1747,4 +1757,61 @@ function pcAckPage_(p) {
   if (!al.ack || id !== al.ack) return page('這個警報已經結束，不用再處理。');
   if (p.ok === '1') { P.setProperty('pcAck', id); return page('<b>已停止這次提醒。</b><br>電腦恢復連線時會再通知你。'); }
   return page('<b>要停止這次的失聯提醒嗎？</b><br>請先確認部位已經處理好。<br><br><a target="_top" style="display:inline-block;padding:.8rem 1.4rem;background:#b3261e;color:#fff;border-radius:.5rem;text-decoration:none" href="' + PC_EXEC + '?action=pcack&amp;ok=1&amp;id=' + id + '">已處理，停止提醒</a>');
+}
+
+// ================= 12/25 休市重播清理（只跑一次） =================
+// 12/25 休市，但舊版不認得國定假日：Yahoo 把 12/24 夜盤標成週日，被拉回 48 小時變成 12/25 晚上，整盤重播一次。
+// 這裡把 12/25 15:00 之後的假訊號、假模擬單作廢（試算表只在名稱前加「作廢｜」，不刪列），指標狀態還原成 12/24 夜盤收盤時的樣子。
+const VOID = '作廢｜';
+function holiFix_() {
+  const P = PropertiesService.getScriptProperties(), T0 = Date.UTC(2026, 11, 25, 7) /* 12/25 15:00 */, T1 = Date.UTC(2026, 11, 26, 0);
+  if (P.getProperty('holiFix') === '1225') return;
+  if (Date.now() < T0 || Date.now() > Date.UTC(2026, 11, 28, 0, 40)) return;   // 只在這次連假、週一開盤前做
+  const fake = t => t >= T0 && t < T1;
+  const d = chartData_('WTM&', true); if (d.error || !d.timestamp || d.timestamp.length < 800) return;   // 要拿到完整夜盤才做，不然下一分鐘再試
+  const q = d.indicators.quote[0], map = {}; let end = 0, lastC = null;
+  d.timestamp.forEach((ts, i) => {
+    const h = q.high[i], l = q.low[i], c = q.close[i]; if (h == null || l == null || c == null) return;
+    const t = ts * 1000 - 60000, k = Math.floor(t / 300000) * 300000, b = map[k];
+    if (!b) map[k] = { t: k, h: h, l: l, c: c }; else { b.h = Math.max(b.h, h); b.l = Math.min(b.l, l); b.c = c; }
+    if (t + 60000 > end) { end = t + 60000; lastC = c; }
+  });
+  if (tpe_(fixYahoo_(end - 60000)).day !== Date.UTC(2026, 11, 25) || fixYahoo_(end - 60000) > Date.UTC(2026, 11, 24, 21, 5)) return;   // 必須停在 12/25 凌晨收盤
+  // 帶狀：從目前狀態把這個夜盤剩下的 K 棒安靜跑完
+  const st = JSON.parse(P.getProperty('zs') || 'null'); if (!st || !st.bars) return;
+  const byT = {}; st.bars.forEach(b => { const t = toYahoo_(fixYahoo_(b.t)); byT[t] = { t: t, h: b.h, l: b.l, c: b.c }; });
+  Object.keys(map).forEach(k => { byT[k] = map[k]; });
+  const bars = Object.keys(byT).map(k => byT[k]).sort((a, b) => a.t - b.t); let flip = null;
+  bars.forEach((b, i) => {
+    if (b.t <= st.lastT || i < 23) return;
+    const w = bars.slice(i - 23, i + 1), up = wma_(w.map(x => x.h), 24), lo = wma_(w.map(x => x.l), 24), raw = b.c > up ? 1 : b.c < lo ? -1 : 0;
+    if (raw !== 0 && raw !== st.dir) { st.cnt = raw === st.pend ? st.cnt + 1 : 1; st.pend = raw; } else if (raw !== 0) { st.pend = 0; st.cnt = 0; }
+    if (st.pend && st.cnt >= 2) { st.dir = st.pend; st.pend = 0; st.cnt = 0; flip = { t: b.t + 300000, side: st.dir, px: b.c }; }
+    st.lastT = b.t;
+  });
+  st.bars = bars.slice(-40);
+  // 吊燈、30 分K：拿掉重播那幾根，方向重算
+  const ce = JSON.parse(P.getProperty('ce') || 'null'), h30 = JSON.parse(P.getProperty('h30') || 'null');
+  if (ce && ce.bars) { ce.bars = ce.bars.filter(b => !fake(b.t)); if (ce.bars.length < CE_N + 5) return; ce.dir = chandelier_(ce.bars).dir; ce.lastT = ce.bars[ce.bars.length - 1].t; P.setProperty('ce', JSON.stringify(ce)); }
+  if (h30 && h30.bars) { h30.bars = h30.bars.filter(b => !fake(b.t)); h30.lastT = h30.bars[h30.bars.length - 1].t; P.setProperty('h30', JSON.stringify(h30)); }
+  P.setProperty('zs', JSON.stringify(st));
+  if (flip) { flip.ce = ce ? ce.dir : 0; P.setProperty('zsFlip', JSON.stringify(flip)); }
+  P.setProperty('lastPx', JSON.stringify({ t: fixYahoo_(end - 60000) + 60000, c: lastC }));
+  P.setProperty('pullP', JSON.stringify({ key: st.dir + '/' + (ce ? ce.dir : 0) }));
+  P.setProperty('midP', JSON.stringify({ lastT: st.lastT }));
+  ['f5', 'xb', 'remind'].forEach(k => P.deleteProperty(k));   // 開盤後會從網站資料重新補齊
+  // 模擬帳、事件、訊號佇列
+  const ps = paperState_();
+  Object.keys(ps.books || {}).forEach(b => { if (fake(ps.books[b].t)) delete ps.books[b]; });
+  ps.orders = (ps.orders || []).filter(o => !fake(o.at)); paperSave_(ps);
+  P.setProperty('atev', JSON.stringify(JSON.parse(P.getProperty('atev') || '[]').filter(e => !fake(e.at))));
+  sigqSet_(P, sigqGet_(P).filter(x => !fake(x.t)));
+  let n = 0;
+  [paperSheet_(), sigSheet_()].forEach(sh => {
+    const last = sh.getLastRow(), k = Math.min(300, last - 1); if (k < 1) return;
+    const r = sh.getRange(last - k + 1, 1, k, 2), v = r.getValues();
+    v.forEach((x, i) => { if (x[0] instanceof Date && fake(x[0].getTime()) && String(x[1]).indexOf(VOID) !== 0) { sh.getRange(last - k + 1 + i, 2).setValue(VOID + x[1]); n++; } });
+  });
+  P.setProperty('holiFix', '1225');
+  pcSend_('✅ 休市重播已清乾淨', '今天 15:00 之後的進出場訊號都是昨晚行情重播，已作廢 ' + n + ' 列，不算進成績。\n目前狀態還原成 12/25 05:00 收盤：帶狀' + (st.dir > 0 ? '多' : '空') + '、吊燈' + (ce && ce.dir > 0 ? '多' : '空') + '。\n週一 12/28 08:45 開盤才會再有訊號。');
 }
