@@ -1675,9 +1675,9 @@ function pcBeat_(p, now) {
   if (!/^[a-f0-9]{32}$/.test(id)) return null;
   const old = JSON.parse(P.getProperty('pcHb') || 'null');
   if (old && old.id !== id && now - old.t < 86400000) return 'other';
-  const v = Math.max(-1, Math.min(1, Math.round(Number(p.v) || 0))), e = Number(p.e) || 0, dry = p.d === '1' ? 1 : 0;
-  if (old && old.id === id && old.v === v && old.e === e && old.d === dry && now - old.t < 25000) return 'ok';   // 沒變就不用每次都寫
-  P.setProperty('pcHb', JSON.stringify({ id: id, t: now, v: v, e: e, d: dry }));
+  const v = Math.max(-1, Math.min(1, Math.round(Number(p.v) || 0))), e = Number(p.e) || 0, dry = p.d === '1' ? 1 : 0, own = p.o === '1' ? 1 : 0;   // own＝電腦接手晚成交的單，用自己的停損，模擬帳本來就沒有這口
+  if (old && old.id === id && old.v === v && old.e === e && old.d === dry && (old.o || 0) === own && now - old.t < 25000) return 'ok';   // 沒變就不用每次都寫
+  P.setProperty('pcHb', JSON.stringify({ id: id, t: now, v: v, e: e, d: dry, o: own }));
   return 'ok';
 }
 /** 交易時段，加上開盤前 15 分鐘（來得及重開電腦） */
@@ -1704,7 +1704,7 @@ function pcWatch_(now) {
   if (!hb || !pcHours_(now)) return;
   const st = paperState_(), pos = (st.books || {})[PC_BOOK] || null, lost = now - hb.t > PC_LOST, real = !hb.d;
   const had = P.getProperty('pcAl'), al = JSON.parse(had || '{}');
-  const missing = real && hb.v && !pos;   // 模擬帳已出場、電腦還回報有部位
+  const missing = real && hb.v && !pos && !hb.o;   // 模擬帳已出場、電腦還回報有部位
   const trade = pcTrade_(now);
   if (missing && trade) al.exitSeen = al.exitSeen || now; else delete al.exitSeen;
   let kind = null;
