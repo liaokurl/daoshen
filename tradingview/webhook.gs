@@ -291,7 +291,7 @@ function monitor() {
       } else if (!quiet && NOTIFY_WARN && st.pend && st.cnt === 1) {
         notify_(`預警｜帶狀可能翻${st.pend > 0 ? '多' : '空'}`, `${timeTxt} 第 1 根收在帶狀${st.pend > 0 ? '上方' : '下方'}，再 1 根就翻向\n微台 ${fmt_(b.c)}`, 'warning', 3);
       }
-      if (!quiet) { try { paperFollowBar_(b.c, up, lo, effRatio_(bars.slice(0, i + 1).map(x => x.c))); } catch (err) { console.warn('斜率跟隨失敗：' + err); } }
+      if (!quiet) { try { paperFollowBar_(b.c, up, lo, effRatio_(bars.slice(0, i + 1).map(x => x.c)), fixYahoo_(b.t) + 300000); } catch (err) { console.warn('斜率跟隨失敗：' + err); } }
       st.lastT = b.t;
     }
     st.bars = bars.slice(-40);
@@ -1284,7 +1284,7 @@ const PAPER_BOOKS = {
   'SOP-180': { src: 'SOP', trail: 180, note: '傑哥 SOP｜移動停利 180' },
   'SOP-ATR': { src: 'SOP', trail: 'atr', note: '傑哥 SOP｜移動停利 3×ATR' },
   // 12/18 回測 9/2～12/17 只做有斜率：固定 180 → 95 筆 +4,409；賺 350 後改跟斜率 → 95 筆 +6,063，回落同為 −809
-  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, hold: true, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本才出場）；帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場｜追價（效率 ≥ 0.2）先不做，30 分鐘內拉回通道上緣（空單下緣）才進，這種單移動停利 120' },
+  'SOP-斜率跟隨': { src: 'SOP', trail: 180, minEr: 0.1, follow: 350, hold: true, note: '有斜率才進｜先移動停利 180，賺 350 點後改跟斜率＋保本（成本+5；斜率連續 3 根變平、收盤破通道、回保本才出場）；帶狀反翻但 60 分K 吊燈還同方向就先抱著，兩個都反向才出場｜追價（效率 ≥ 0.2）先不做，30 分鐘內拉回通道上緣（空單下緣）才進，移動停利一樣 180｜進場和「斜率變差先獲利」由電腦小視窗的策略開關決定' },
   // 12/24 兩本對照模擬帳（拉回上緣 12/25 起真單帳也做，這本留著單獨看成績）：追價被跳過後，30 分鐘內拉回通道上緣（空單下緣）才進；有斜率時拉回中線、收盤收回來才進
   '拉回上緣': { src: '拉回', trail: 120, follow: 350, hold: true, sim: true, note: '帶狀翻向但算追價（效率 ≥ 0.2）沒做的單，30 分鐘內拉回通道邊緣才進｜移動停利 120，賺 350 點後跟斜率' },
   '傑哥中線': { src: '中線', trail: 120, follow: 350, hold: true, sim: true, note: '帶狀與吊燈同向、效率 ≥ 0.2，5 分K 拉回通道中線又收回來才進，每段帶狀一次｜移動停利 120，賺 350 點後跟斜率' },
@@ -1337,14 +1337,15 @@ function paperOrder_(src, side, px, why, test, er) {
   const st = paperState_(), now = Date.now();
   st.books = st.books || {}; st.orders = st.orders || [];
   const cfg = test ? { '測試': { src: src, trail: PAPER_TRAIL } } : PAPER_BOOKS;
-  const opened = [], closed = [];
+  const opened = [], closed = [], off = b => !test && src === 'SOP' && b === PULL_REAL && !strat_().sop;   // 真單帳沒選策略 1
   if (!test) Object.keys(cfg).filter(b => cfg[b].src === src && cfg[b].minEr && !(er != null && er >= cfg[b].minEr)).forEach(book =>
     evLog_({ book: book, act: 'skip', side: side, px: px, er: er, why: why + '，但偏平（效率 ' + (er == null ? '?' : er.toFixed(2)) + ' < ' + cfg[book].minEr + '），這本只做有斜率' + (st.books[book] ? '；原本的' + (st.books[book].side > 0 ? '多單' : '空單') + '照抱' : '') }));
   Object.keys(cfg).filter(b => cfg[b].src === src && !(cfg[b].minEr && !(er != null && er >= cfg[b].minEr))).forEach(book => {
     const pos = st.books[book], tr = cfg[book].trail === 'atr' ? paperAtrTrail_() : cfg[book].trail;
+    if (off(book)) { evLog_({ book: book, act: 'skip', side: side, px: px, er: er, why: why + '，但目前沒選「SOP 斜率吊燈」策略，不進場' }); return; }
     if (pos && pos.side === side) { if (!test) evLog_({ book: book, act: 'skip', side: side, px: px, er: er, why: why + '，但已經有同方向' + (side > 0 ? '多單' : '空單') + '（' + fmt_(pos.px) + '），不加碼' }); return; }
     if (pos) closed.push(paperClose_(st, book, px, '反向訊號反手', now));
-    if (!cfg[book].sim) st.orders.push({ id: ++st.seq, at: now, book: book, act: 'open', side: side, qty: 1, px: px, why: why, trail: tr });
+    if (!cfg[book].sim) st.orders.push({ id: ++st.seq, at: now, book: book, act: 'open', side: side, qty: 1, px: px, why: why, trail: tr, k: '1' });
     st.books[book] = { side: side, px: px, t: now, best: px, lastT: now, trail: tr, test: !!test, er: er };
     if (!test) evLog_({ book: book, act: 'open', side: side, px: px, er: er, why: why + '｜移動停利 ' + tr + '，初始停損 ' + fmt_(px - side * tr) });
     paperSheet_().appendRow([new Date(now), book, '進場', side > 0 ? '多' : '空', px, '', why + (test ? '｜測試' : '')]);
@@ -1378,7 +1379,15 @@ function paperFlip_(dir, px) {
 }
 /** 某根 5 分K 收完時的通道（WMA24 高／低） */
 function bandAt_(bars, i) { const w = bars.slice(i - 23, i + 1); return i < 23 ? null : { up: wma_(w.map(x => x.h), 24), lo: wma_(w.map(x => x.l), 24) }; }
-const PULL_BARS = 6, MID_ER = 0.2, PULL_REAL = 'SOP-斜率跟隨', PULL_TRAIL = 120, PULL_REAL_ON = true;   // 12/25 使用者決定真單也做拉回上緣；要停用把 PULL_REAL_ON 改 false
+// 12/31 真單策略開關（電腦小視窗選，隨 pcBeat_ 的 m 送上來，存屬性 stratM）：
+//   1＝SOP 斜率吊燈進場、2＝追價後拉回進場、3＝斜率變差、有小賺就先走（出場方式；沒選 2 時用 1 的進場）。沒設定＝'12'（原本的規則）
+const STRAT_WEAK_ER = 0.2, STRAT_WEAK_N = 3, STRAT_WEAK_MIN = 20;   // 效率連續 3 根 5 分K < 0.2，而且比成本多 20 點以上才走
+function stratOk_(m) { return /^(1?2?3?)$/.test(m || '') && !!m; }
+function strat_() {
+  const v = PropertiesService.getScriptProperties().getProperty('stratM'), m = stratOk_(v) ? v : '12', has = k => m.indexOf(k) >= 0;
+  return { m: m, sop: has('1') || !has('2'), pull: has('2'), weak: has('3') };
+}
+const PULL_BARS = 6, MID_ER = 0.2, PULL_REAL = 'SOP-斜率跟隨', PULL_TRAIL = 180, PULL_REAL_ON = true;   // 12/25 使用者決定真單也做拉回上緣；12/31 移動停利 120 → 180，平常用策略開關 2 控制
 /** 對照帳「拉回上緣」：翻向（或吊燈剛轉、帶狀已同向）但算追價，30 分鐘內拉回通道邊緣、方向都沒變就進 */
 function paperPull_(d, props) {
   const zs = JSON.parse(props.getProperty('zs') || '{}'), ce = JSON.parse(props.getProperty('ce') || '{}').dir || 0, B = zs.bars || [];
@@ -1388,7 +1397,7 @@ function paperPull_(d, props) {
   if (S.key !== key) {
     S.key = key; delete S.p;
     const er = effRatio_(B.map(x => x.c));
-    const bk = paperState_().books || {}, sim = !bk['拉回上緣'], real = PULL_REAL_ON && !bk[PULL_REAL];
+    const bk = paperState_().books || {}, sim = !bk['拉回上緣'], real = PULL_REAL_ON && strat_().pull && !bk[PULL_REAL];
     if (!first && ce === zs.dir && er != null && er >= CHASE_ER && (sim || real)) {
       S.p = { side: ce, t: last.t, seen: last.t + 240000, er: er, sim: sim, real: real };
       if (real) evLog_({ book: PULL_REAL, act: 'wait', side: ce, px: last.c, er: er, why: '追價先不做，30 分鐘內拉回通道' + (ce > 0 ? '上緣' : '下緣') + '才進' });
@@ -1417,11 +1426,11 @@ function paperPull_(d, props) {
   }
   const now = JSON.stringify(S); if (now !== had) props.setProperty('pullP', now);
 }
-/** 真單帳的拉回進場：空手才進、最多 1 口，移動停利 120；電腦讀 orders 照單送出 */
+/** 真單帳的拉回進場：空手才進、最多 1 口，移動停利 PULL_TRAIL；電腦讀 orders 照單送出 */
 function paperPullReal_(side, px, why, er) {
   const st = paperState_(), now = Date.now(); st.books = st.books || {}; st.orders = st.orders || [];
-  if (st.books[PULL_REAL]) return;
-  st.orders.push({ id: (st.seq = (st.seq || 0) + 1), at: now, book: PULL_REAL, act: 'open', side: side, qty: 1, px: px, why: why, trail: PULL_TRAIL });
+  if (st.books[PULL_REAL] || !strat_().pull) return;   // 等待中關掉策略 2 就不進
+  st.orders.push({ id: (st.seq = (st.seq || 0) + 1), at: now, book: PULL_REAL, act: 'open', side: side, qty: 1, px: px, why: why, trail: PULL_TRAIL, k: '2' });
   st.books[PULL_REAL] = { side: side, px: px, t: now, best: px, lastT: now, trail: PULL_TRAIL, er: er };
   paperSave_(st);   // 先存單再發通知，通知失敗也不影響下單
   evLog_({ book: PULL_REAL, act: 'open', side: side, px: px, er: er, why: why + '｜移動停利 ' + PULL_TRAIL + '，初始停損 ' + fmt_(px - side * PULL_TRAIL) });
@@ -1487,12 +1496,24 @@ function paperTick_(d) {
   });
   if (changed) paperSave_(st);
 }
+/** 有沒有賺，看電腦回報的真實成交價；沒有（假下單、沒跟到）才用模擬帳進場價 */
+function paperCost_(pos) {
+  const hb = JSON.parse(PropertiesService.getScriptProperties().getProperty('pcHb') || 'null');
+  return hb && !hb.d && hb.v === pos.side && hb.e > 0 && Math.abs(hb.e - pos.px) < 300 ? hb.e : pos.px;
+}
 /** 每根收完的 5 分K：斜率跟隨帳已切換的話，斜率變平或收盤破通道就出場 */
-function paperFollowBar_(c, up, lo, er) {
+function paperFollowBar_(c, up, lo, er, end) {
   const st = paperState_(); if (!st.books) return;
   const rs = []; let changed = false;
   Object.keys(st.books).forEach(book => {
-    const pos = st.books[book]; if (!pos || !pos.follow) return;
+    const pos = st.books[book]; if (!pos) return;
+    if (!pos.follow) {   // 12/31 策略 3（只有真單帳）：還沒賺到 350、斜率變差而且有小賺就先走；斜率還在就繼續抱
+      if (book !== PC_BOOK || (end && end <= pos.t)) return;   // 進場那根 K 棒不算
+      pos.weakN = er != null && er < STRAT_WEAK_ER ? (pos.weakN || 0) + 1 : 0; changed = true;
+      const cost = paperCost_(pos), g = (c - cost) * pos.side;
+      if (strat_().weak && pos.weakN >= STRAT_WEAK_N && g >= STRAT_WEAK_MIN) rs.push(paperClose_(st, book, c, '斜率變差先獲利（效率 ' + er.toFixed(2) + '，連續 ' + pos.weakN + ' 根 < ' + STRAT_WEAK_ER + '）', Date.now()));
+      return;
+    }
     // 12/21：斜率變平要連續 FOLLOW_FLAT_N 根（15 分鐘）才出場；回測 9/2～12/18 一根就出 +5,435 → 連續 3 根 +5,696（只差在 8 筆斜率出場）
     pos.flatN = er != null && er < SLOPE_ER ? (pos.flatN || 0) + 1 : 0;
     const why = pos.flatN >= FOLLOW_FLAT_N ? '斜率連續 ' + pos.flatN + ' 根變平（效率 ' + er.toFixed(2) + '）' : (pos.side > 0 && c < lo) ? '收盤跌破通道下軌' : (pos.side < 0 && c > up) ? '收盤站上通道上軌' : '';
@@ -1520,7 +1541,7 @@ function paperStatus_(books, px) {
     const pnl = px != null ? Math.round((px - p.px) * p.side) : null, stop = p.best - p.side * tr;
     o[b] = { side: p.side, entry: p.px, best: p.best, pnl: pnl, mode: p.follow ? 'follow' : 'trail', stop: p.follow ? null : stop,
       text: p.follow ? '跟斜率中：保本 ' + fmt_(p.px + p.side * FOLLOW_BE) + '｜斜率連續 ' + FOLLOW_FLAT_N + ' 根變平（效率 < ' + SLOPE_ER + '）、收盤' + (p.side > 0 ? '跌破下軌' : '站上上軌') + '，或帶狀和吊燈都反向才出場'
-                     : '移動停利 ' + tr + '：停損 ' + fmt_(Math.round(stop)) + (fc ? '｜再賺到 ' + fc + ' 點（' + fmt_(p.px + p.side * fc) + '）改跟斜率' : '') };
+                     : '移動停利 ' + tr + '：停損 ' + fmt_(Math.round(stop)) + (fc ? '｜再賺到 ' + fc + ' 點（' + fmt_(p.px + p.side * fc) + '）改跟斜率' : '') + (b === PC_BOOK && strat_().weak ? '｜斜率變差（效率連 ' + STRAT_WEAK_N + ' 根 < ' + STRAT_WEAK_ER + '）且賺 ' + STRAT_WEAK_MIN + ' 點以上就先走' : '') };
   });
   return o;
 }
@@ -1530,7 +1551,7 @@ function paperView_() {
   const rows = k ? sh.getRange(n - k + 1, 1, k, 7).getValues() : [];
   const P = PropertiesService.getScriptProperties(), lp = JSON.parse(P.getProperty('lastPx') || 'null'), zs = JSON.parse(P.getProperty('zs') || '{}'), ce = JSON.parse(P.getProperty('ce') || '{}');
   const px = lp ? lp.c : paperLastPx_();
-  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(), holi: HOLI, tvLast: Number(P.getProperty('tvLast') || 0) || null,
+  return { books: st.books || {}, cfg: PAPER_BOOKS, orders: (st.orders || []).slice(-20), trail: PAPER_TRAIL, cost: PAPER_COST, px: px, pxAt: lp ? lp.t : null, now: Date.now(), holi: HOLI, strat: strat_().m, tvLast: Number(P.getProperty('tvLast') || 0) || null,
     status: paperStatus_(st.books || {}, px), events: JSON.parse(P.getProperty('atev') || '[]'),
     market: { zs: zs.dir || 0, ce: ce.dir || 0, er: zs.bars && zs.bars.length > 24 ? effRatio_(zs.bars.map(x => x.c)) : null, slopeEr: SLOPE_ER },
     trades: rows.filter(r => String(r[1]).indexOf(VOID) !== 0).map(r => ({ at: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), book: r[1], act: r[2], side: r[3], px: r[4], pnl: r[5] === '' ? null : Number(r[5]), note: r[6] })) };
@@ -1675,6 +1696,7 @@ function pcBeat_(p, now) {
   if (!/^[a-f0-9]{32}$/.test(id)) return null;
   const old = JSON.parse(P.getProperty('pcHb') || 'null');
   if (old && old.id !== id && now - old.t < 86400000) return 'other';
+  if (stratOk_(p.m) && P.getProperty('stratM') !== p.m) { P.setProperty('stratM', p.m); evLog_({ book: PC_BOOK, act: 'strat', px: null, why: '真單策略改成 ' + p.m.split('').join('＋') }); }
   const v = Math.max(-1, Math.min(1, Math.round(Number(p.v) || 0))), e = Number(p.e) || 0, dry = p.d === '1' ? 1 : 0, own = p.o === '1' ? 1 : 0;   // own＝電腦接手晚成交的單，用自己的停損，模擬帳本來就沒有這口
   if (old && old.id === id && old.v === v && old.e === e && old.d === dry && (old.o || 0) === own && now - old.t < 25000) return 'ok';   // 沒變就不用每次都寫
   P.setProperty('pcHb', JSON.stringify({ id: id, t: now, v: v, e: e, d: dry, o: own }));
